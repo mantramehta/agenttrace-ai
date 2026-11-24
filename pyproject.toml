@@ -1,0 +1,38 @@
+[project]
+name = "agenttrace-ai"
+version = "0.0.1"
+description = "Regression testing and observability for AI agents, built on real execution traces."
+readme = "README.md"
+requires-python = ">=3.12"
+# Runtime dependencies are added only when a milestone needs them
+# (pydantic in M1.1, pyyaml in M1.6, anthropic + pydantic-settings in M1.4).
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# Two packages, one distribution: the generic engine and the demo agent.
+packages = ["src/agenttrace", "src/shopdesk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: calls paid LLM APIs; requires ANTHROPIC_API_KEY"]
+# Live tests are excluded by default; run them explicitly with `-m live`.
+addopts = "-m 'not live' --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/F: pycodestyle + pyflakes, I: import sorting, B: bugbear, UP: modern syntax.
+select = ["E", "F", "I", "B", "UP"]
