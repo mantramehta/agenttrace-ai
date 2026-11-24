@@ -6,7 +6,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 
 | Task | Description | Status | Date | Evidence |
 |---|---|---|---|---|
-| M0 | Repository setup, tooling, docs, offline CI | in progress | 2026-11-24 | [M0 log](#m0--repository-setup) |
+| M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
 | M1.1 | Trace model + tracer | not started | | |
 | M1.2 | Policy oracle + safe backend | not started | | |
 | M1.3 | Tools layer | not started | | |
@@ -64,4 +64,17 @@ FAILED tests/unit/test_boundaries.py::test_agenttrace_never_imports_shopdesk
 The first attempt exposed a bug: a file saved with a UTF-8 BOM (PowerShell 5.1's default) caused a
 `SyntaxError` instead of a clean check. Fixed by reading sources with `utf-8-sig`, then re-verified as above.
 
-**Pending:** GitHub repo creation + push (needs approval), then a green CI run on GitHub.
+**GitHub + CI (2026-11-24):** pushed `main` to `https://github.com/mantramehta/agenttrace-ai`.
+CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/45357038689
+
+```
+$ gh run view 45357038689 --json status,conclusion,headSha,workflowName,jobs
+workflowName: CI   status: completed   conclusion: success
+headSha: 7686a9114ea49076c3cdc7a164e8806ea87a3a1a
+job "checks": success (08:32:42Z → 08:32:53Z UTC)
+  steps, all success: checkout · Install uv · Install dependencies (fails if uv.lock is out of date)
+                      · Lint · Format check · Unit tests (live tests excluded by default)
+```
+
+Local re-check at the same commit (clean tree, `main` up to date with `origin/main`): `5 passed in 0.02s`,
+`All checks passed!`, `8 files already formatted`.
