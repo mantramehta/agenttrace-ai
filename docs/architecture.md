@@ -49,8 +49,19 @@ Frameworks hide the loop, and hosted runtimes execute tools out of our reach, so
 sandbox side effects.
 
 ### 3.3 Tracer (M1)
-Our own small tracer. A `Span` has `id, parent_id, kind (agent|llm|tool|retrieval|judge), name,
-start/end, status, input, output, attributes, error`, nested via `contextvars`. LLM spans record
+Our own small tracer (`agenttrace.tracing`, built in M1.1). A `Span` has `span_id, trace_id,
+parent_span_id, kind (agent|llm|tool|retrieval|judge), name, status (running|ok|error|incomplete), start_time,
+end_time (UTC), duration_ms (monotonic clock), input, output (JSON values), attributes (flat
+primitives), error (type + message, no traceback)`. A `Trace` is one execution: it owns its spans in a
+flat list in start order, plus its own name, status, timing, attributes, and error. Nesting is tracked
+with two `ContextVar`s (active trace, active span) restored by token in `finally`, so it is correct
+under exceptions and across concurrent asyncio tasks. A span outside a trace raises
+`NoActiveTraceError` rather than being dropped. When a trace exits, spans still running become
+`incomplete` with no end time invented, and the trace is `incomplete` (or `error` if an exception
+escaped); the closed record is final. A background task can't add a span to a finished trace
+(`TraceClosedError`) or under a finished parent span (`ParentSpanClosedError`). Plain threads don't
+inherit the context (`asyncio.to_thread` does). `error`/`incomplete` describe execution, not a trial
+verdict. LLM spans record
 evidence from the API response: response id, responding model, token usage, stop reason, latency.
 Attribute names follow the OpenTelemetry GenAI conventions (e.g. `gen_ai.usage.input_tokens`), so an
 exporter can be added later. **Why not OpenTelemetry now?** It requires a collector or backend, and

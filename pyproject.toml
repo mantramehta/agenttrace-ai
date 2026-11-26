@@ -4,9 +4,11 @@ version = "0.0.1"
 description = "Regression testing and observability for AI agents, built on real execution traces."
 readme = "README.md"
 requires-python = ">=3.12"
-# Runtime dependencies are added only when a milestone needs them
-# (pydantic in M1.1, pyyaml in M1.6, anthropic + pydantic-settings in M1.4).
-dependencies = []
+# Runtime dependencies are added only when a milestone needs them.
+# pydantic: trace/span models (M1.1). Planned: anthropic + pydantic-settings (M1.4), pyyaml (M1.6).
+dependencies = [
+    "pydantic>=2.10",
+]
 
 [dependency-groups]
 dev = [

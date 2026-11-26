@@ -2,7 +2,7 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M0 (repository scaffolding only).** None of the features below exist yet.
+> **Status: M1.1 (trace models + tracer).** Only the tracing foundation exists; the features below are planned.
 > Progress and verification evidence: [docs/progress.md](docs/progress.md).
 
 ## The problem

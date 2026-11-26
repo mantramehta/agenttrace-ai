@@ -7,7 +7,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | Task | Description | Status | Date | Evidence |
 |---|---|---|---|---|
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
-| M1.1 | Trace model + tracer | not started | | |
+| M1.1 | Trace model + tracer | done (uncommitted) | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | not started | | |
 | M1.3 | Tools layer | not started | | |
 | M1.4 | Config, LLM client, redaction | not started | | |
@@ -78,3 +78,134 @@ job "checks": success (08:32:42Z → 08:32:53Z UTC)
 
 Local re-check at the same commit (clean tree, `main` up to date with `origin/main`): `5 passed in 0.02s`,
 `All checks passed!`, `8 files already formatted`.
+
+## M1.1 — Trace models and tracer
+
+**Built:** `src/agenttrace/tracing/` with `models.py` (Pydantic `Span`, `Trace`, `ErrorInfo`, and the
+`SpanKind`/`ExecutionStatus` enums), `tracer.py` (`Tracer`, plus two module-level `ContextVar`s
+for the active trace and span, and `NoActiveTraceError`/`TraceClosedError`/`ParentSpanClosedError`), `attributes.py` (OTel GenAI
+attribute-name constants) and `__init__.py` (public API). Tests are in `tests/unit/test_trace_models.py`,
+`test_tracer.py` and `test_tracer_concurrency.py`. Async tests use `asyncio.run()`, so pytest-asyncio
+isn't needed. Design is in [architecture §3.3](architecture.md#33-tracer-m1). No LLM, tool or
+retrieval instrumentation was added, and shopdesk was not changed.
+
+**Dependency:** `uv add "pydantic>=2.10"` resolved pydantic 2.14.4, pydantic-core 2.50.5,
+annotated-types 0.8.0, typing-extensions 4.16.0 and typing-inspection 0.4.5.
+
+**Evidence (2026-11-26, local):**
+
+```
+$ uv run pytest -v          # per-file PASSED lines condensed; every test individually PASSED
+collected 45 items
+tests/unit/test_boundaries.py ...                       (3 passed; now also scans tracing/*.py)
+tests/unit/test_package.py ..                           (2 passed)
+tests/unit/test_trace_models.py ..............          (14 passed)
+tests/unit/test_tracer.py ...................           (19 passed)
+tests/unit/test_tracer_concurrency.py .......           (7 passed)
+45 passed in 0.25s
+
+$ uv run ruff check .
+All checks passed!
+
+$ uv run ruff format --check .
+15 files already formatted
+
+$ uv lock --check
+Resolved 13 packages in 0.85ms
+
+VS Code getDiagnostics (Pylance) → []
+```
+
+**Mutation checks (to confirm the tests catch real bugs):** each was applied temporarily, then
+reverted, and the file was confirmed byte-identical to the backup with `cmp`. Checks 1–2 ran
+when the suite had 41 tests; checks A–C were added with the lifecycle fixes below.
+
+1. Removed `_active_span.reset(self._token)` from the span's `__exit__`:
+   ```
+   FAILED test_tracer.py::test_sibling_spans_share_parent_and_do_not_nest
+   FAILED test_tracer.py::test_multiple_root_spans_allowed
+   FAILED test_tracer.py::test_context_restored_after_each_nested_exit
+   FAILED test_tracer.py::test_context_restored_after_exception
+   FAILED test_tracer_concurrency.py::test_concurrent_executions_keep_separate_traces_and_parents
+   FAILED test_tracer_concurrency.py::test_tasks_gathered_inside_a_span_become_siblings
+   6 failed, 35 passed
+   ```
+2. Made both scopes swallow exceptions (inserted `return True` at the end of both `__exit__`
+   methods; re-run after the `-> None` change below):
+   ```
+   FAILED test_tracer.py::test_exception_recorded_on_every_enclosing_span_and_propagated
+   FAILED test_tracer.py::test_context_restored_after_exception
+   FAILED test_tracer.py::test_base_exceptions_are_recorded_and_propagated
+   FAILED test_tracer_concurrency.py::test_cancelled_task_marks_span_error_and_propagates
+   4 failed, 37 passed
+   ```
+
+**Type checking (Pylance in VS Code):** the first version had 35 `reportPossiblyUnboundVariable`
+errors.
+- **Cause 1:** `__exit__` was annotated `-> bool`. Type checkers read that as "may suppress exceptions",
+  so they assumed code after a `with` could run without the body finishing.
+- **Fix 1:** annotated `-> None`. Behavior is unchanged, because a falsy return still propagates
+  the exception.
+- **Cause 2:** three tests opened spans inside `pytest.raises`/`try`, which really can suppress
+  exceptions.
+- **Fix 2:** those tests now read the spans back from `trace.spans`.
+- After both fixes: 0 Pylance diagnostics, `41 passed in 0.22s`, ruff clean.
+
+**Lifecycle fixes from the architecture review (2026-11-26):**
+
+1. **Unfinished spans can no longer leave a trace `ok`.** Added `ExecutionStatus.INCOMPLETE`.
+   - When a trace exits, every span still `running` becomes `incomplete`. Its `end_time` and
+     `duration_ms` stay `null`; its start time, input and attributes are kept.
+   - The trace keeps its real end time. Its status is `error` if an exception escaped, otherwise
+     `incomplete` if any span was unfinished, otherwise `ok`.
+   - The closed record is final: a leaked task that later exits an `incomplete` span only
+     restores its context and doesn't change the record.
+2. **No spans under a finished parent.** A task that inherited a parent span which has since
+   finished now gets `ParentSpanClosedError` when it opens a child. The deterministic asyncio test
+   uses an `asyncio.Event` released after the parent exits, while the trace is still open.
+
+```
+A. Trace exit no longer marks unfinished spans incomplete:
+   FAILED test_trace_models.py::test_incomplete_trace_round_trips_with_null_end
+   FAILED test_tracer.py::test_unfinished_span_makes_trace_incomplete_without_fabricated_end
+   FAILED test_tracer.py::test_trace_error_takes_precedence_over_incomplete
+   FAILED test_tracer.py::test_incomplete_span_record_is_final_after_trace_closes
+   4 failed, 41 passed
+B. Finished-parent check removed:
+   FAILED test_tracer_concurrency.py::test_background_task_cannot_attach_child_to_finished_parent
+   1 failed, 44 passed
+C. Span exit allowed to overwrite an incomplete record:
+   FAILED test_tracer.py::test_incomplete_span_record_is_final_after_trace_closes
+   1 failed, 44 passed
+Restored → 45 passed
+```
+
+**Known limitations (documented in `tracer.py`):**
+- Plain threads and `ThreadPoolExecutor.submit` don't inherit the trace; `asyncio.to_thread` does.
+  This is pinned by tests.
+- Multi-threaded appends to one trace, or a thread finishing a span while its trace closes, are
+  not tested guarantees. The M1 agent loop is sequential.
+- When a trace closes over a span that is still running, that span's own outcome is not
+  recorded: it stays `incomplete`, even if it later finishes or fails.
+
+**Final pre-commit verification (2026-11-26):**
+- `tests/unit/test_tracer_concurrency.py`: the disk file (190 lines) matched the editor buffer. It was
+  left as is. It differs from my earlier edit only by an unused `task` return value in one test,
+  which is cosmetic.
+- `git status`: only the intended files changed (README, architecture, progress, pyproject, uv.lock,
+  `src/agenttrace/tracing/`, three new test files). No backup files, no `MUTATION` markers in `src/`
+  or `tests/`.
+- Both lifecycle tests are present and pass:
+  `test_unfinished_span_makes_trace_incomplete_without_fabricated_end` and
+  `test_background_task_cannot_attach_child_to_finished_parent`.
+- Boundary test `test_agenttrace_never_imports_shopdesk` passes (it scans `tracing/*.py`).
+
+```
+$ uv run pytest -v           → 45 passed in 0.20s
+$ uv run ruff check .        → All checks passed!
+$ uv run ruff format --check → 15 files already formatted
+$ uv lock --check            → Resolved 13 packages in 0.84ms
+VS Code getDiagnostics       → []
+```
+
+**Pending:** commit + push (awaiting authorization), then a green CI run.
