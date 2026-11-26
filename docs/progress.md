@@ -7,7 +7,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | Task | Description | Status | Date | Evidence |
 |---|---|---|---|---|
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
-| M1.1 | Trace model + tracer | done (uncommitted) | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
+| M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | not started | | |
 | M1.3 | Tools layer | not started | | |
 | M1.4 | Config, LLM client, redaction | not started | | |
@@ -208,4 +208,7 @@ $ uv lock --check            → Resolved 13 packages in 0.84ms
 VS Code getDiagnostics       → []
 ```
 
-**Pending:** commit + push (awaiting authorization), then a green CI run.
+**Commit and CI (2026-11-26):** commit `d5d75a3cd36603cc419c2e4f1686567e2f592767`
+("feat(tracing): implement trace models and context-aware tracer"), pushed to `origin/main`.
+CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/45800307238
+(`gh run list`: status completed, conclusion success, headSha matches the commit).
