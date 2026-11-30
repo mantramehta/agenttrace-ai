@@ -8,7 +8,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 |---|---|---|---|---|
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
-| M1.2 | Policy oracle + safe backend | done (uncommitted) | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
+| M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
 | M1.3 | Tools layer | not started | | |
 | M1.4 | Config, LLM client, redaction | not started | | |
 | M1.5 | Agent loop (fake client tests) | not started | | |
@@ -299,4 +299,9 @@ $ uv run ruff format --check → 22 files already formatted
 $ uv lock --check            → Resolved 13 packages in 0.83ms
 ```
 
-**Pending:** commit + push (awaiting authorization), then a green CI run.
+**Commit and CI (2026-11-29):** commit `3abc0d59b415495a93f4c6e3c7a8e1ed421f26c9`
+("feat(shopdesk): implement refund policy oracle and safe backend"), pushed to `origin/main`.
+CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/46349748310
+(status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
+lint, format check, unit tests). GitHub only warned that Node.js 20 is deprecated for the checkout and
+setup-uv actions.
