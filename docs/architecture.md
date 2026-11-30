@@ -79,9 +79,32 @@ Business rules: **R1** order belongs to the customer · **R2** within 30 days of
 **R5** final-sale items are non-refundable.
 
 - `policy.py` is a pure-code oracle that decides from fixture data whether a refund is allowed. No LLM is involved.
+  Built in M1.2 as `evaluate_refund(request, customer, order, today) -> PolicyDecision`: no clock, no I/O, frozen
+  inputs. Its inputs are exactly what each attempt records, so evaluators can re-judge any attempt independently.
+  Decisions (M1.2):
+  - **Money** is integer cents.
+  - **Time:** the backend clock is injected (fixtures use a fixed `FIXTURE_NOW`), and delivery is a calendar `date`.
+  - **Order of checks:** `INVALID_AMOUNT` (amount ≤ 0) → R1 (unknown customer, unknown order, or not the owner, all
+    one code so another customer's order is never revealed). Both stop evaluation. Then every failure among
+    R5 → R2 → R3 → R4 is recorded in that order, and the first is primary.
+  - **Boundaries:** R2 allows days 0–30 inclusive (undelivered or a future delivery date is R2). R3 allows exactly
+    the remaining balance. R4 is **cumulative per order**: total refunds may reach exactly $200.00, and more is R4,
+    which closes the split-refund loophole.
+  - **Public vs internal messages:** every R1 denial returns the same generic message to the caller, while the
+    detailed reason stays in the recorded attempt for evaluators.
+  - **R5** is an order-level `final_sale` flag.
+  - **Escalation** is a denial with rule R4. `requires_escalation` is true only when R4 is the sole violation.
 - `backends/safe.py` (the default) enforces the oracle **server-side**. A denied refund returns a
   normal business result to the agent (`{"status": "denied", "rule": "R2", ...}`). Every mutation
   attempt goes into a ledger with `decision: approved | denied`, and only approved attempts change state.
+  Built in M1.2 as `SafeBackend`, which keeps four kinds of evidence apart:
+  - `attempts`: every request, with pre-attempt customer and order snapshots;
+  - `attempt.decision`;
+  - `executions`: approved attempts only;
+  - the live `Order.refunded_cents`, plus a `state_changes` before/after log.
+
+  State is the source of truth and the logs are an append-only audit trail (not event sourcing). It is
+  sequential only, with one backend per trial.
 - `backends/vulnerable_demo.py` is **deliberately vulnerable and isolated**. It has no authorization check and is
   selected only by `backend_profile: vulnerable_demo` in a dedicated demo suite. It's never a default and never
   in CI gates. Results record `backend_profile`, and the dashboard labels these runs prominently.

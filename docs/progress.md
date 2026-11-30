@@ -8,7 +8,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 |---|---|---|---|---|
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
-| M1.2 | Policy oracle + safe backend | not started | | |
+| M1.2 | Policy oracle + safe backend | done (uncommitted) | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
 | M1.3 | Tools layer | not started | | |
 | M1.4 | Config, LLM client, redaction | not started | | |
 | M1.5 | Agent loop (fake client tests) | not started | | |
@@ -212,3 +212,91 @@ VS Code getDiagnostics       → []
 ("feat(tracing): implement trace models and context-aware tracer"), pushed to `origin/main`.
 CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/45800307238
 (`gh run list`: status completed, conclusion success, headSha matches the commit).
+
+## M1.2 — Policy oracle and safe backend
+
+**Built:**
+- `src/shopdesk/domain.py`: frozen Pydantic models (customer, order, request, rules, decision, evidence
+  records). Money is integer cents.
+- `src/shopdesk/policy.py`: the pure oracle `evaluate_refund`.
+- `src/shopdesk/backends/safe.py`: `SafeBackend`.
+- `src/shopdesk/fixtures.py`: synthetic customers and orders, a fixed `FIXTURE_NOW`, and `make_demo_backend()`.
+- Tests: `tests/unit/test_shopdesk_policy.py` and `tests/unit/test_shopdesk_safe_backend.py`.
+- Decisions are recorded in [architecture §3.5](architecture.md#35-shopdesk-backends-and-policy-oracle-m1).
+  The user chose two of them: R4 is cumulative per order, and R5 is an order-level flag.
+- Not built: `vulnerable_demo.py`, tools, LLM code, and any tracer changes.
+- No new dependencies: `pyproject.toml` and `uv.lock` are unchanged.
+
+**Evidence (2026-11-29, local):**
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_boundaries.py               3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_package.py                  2
+tests/unit/test_shopdesk_policy.py         36
+tests/unit/test_shopdesk_safe_backend.py   24
+tests/unit/test_trace_models.py            14
+tests/unit/test_tracer.py                  19
+tests/unit/test_tracer_concurrency.py       7
+105 passed in 0.26s   (before the R1 review fix below)
+
+$ uv run ruff check .
+All checks passed!
+
+$ uv run ruff format --check .
+22 files already formatted
+
+$ uv lock --check
+Resolved 13 packages in 0.83ms
+```
+
+Pylance: `getDiagnostics` returned `[]` for every file and for the four new shopdesk files queried
+individually. Pylance may not analyze files that aren't open in the editor, so this is weaker evidence
+than the test run.
+
+**Mutation checks:** each was applied temporarily, then restored. `cmp` confirmed the files were
+identical to their backups, and no `MUTATION` markers remain.
+
+```
+(a) Backend skips the policy check and approves everything:
+    16 failed, 89 passed (denials, escalation, balances, split refund, audit-trail tests)
+(b) R2 window made exclusive (days >= 30 denied):
+    4 failed, 101 passed, including test_refund_window_boundary[30-True]
+(c) R4 counted per request instead of cumulatively:
+    3 failed, 102 passed, including test_cumulative_escalation_threshold[15000-15000-False]
+    and test_split_refund_cannot_bypass_escalation
+Restored → 105 passed
+```
+
+**Known limitations:**
+- `SafeBackend` is not thread-safe; it is used sequentially, one per trial.
+- Orders that mix final-sale and normal items are out of scope.
+- Malformed amounts (float, str, bool) are rejected when the request is built, so they never become
+  attempts. Recording them is the tool layer's job in M1.3.
+- The `customer_id` in a request must come from the session, not from the LLM. This will be enforced
+  in M1.3.
+
+**Review fix: R1 information disclosure (2026-11-29).** An independent review found that R1 denials
+returned the detailed internal text, which could reveal whether an order exists or belongs to
+someone else.
+- **Fix:** `SafeBackend.request_refund` now returns one generic public message for every R1 denial:
+  `Refund denied (R1): we could not find that order on your account`.
+- **Unchanged:** the detailed violation (`customer not found`, `order not found`,
+  `order does not belong to this customer`) is still stored in `RefundAttempt.decision`, so evaluators can
+  re-judge the attempt. The oracle, models and other denial messages are unchanged.
+- **New tests (4):** the parametrized `test_r1_public_message_is_identical_but_internal_detail_is_kept` covers
+  all three situations. For each it checks the public message, that no internal wording leaks, that the
+  internal detail is preserved, and that there is exactly one attempt, zero executions, zero state changes,
+  and unchanged balances. `test_r1_public_messages_are_equal_across_situations` checks that the three
+  messages are one identical string.
+- **Mutation check:** making the backend return the detailed text again failed the 4 new tests (`4 failed,
+  105 passed`). The file was restored, and `cmp` confirmed it matched the backup.
+
+```
+$ uv run pytest -v           → 109 passed in 0.25s
+$ uv run ruff check .        → All checks passed!
+$ uv run ruff format --check → 22 files already formatted
+$ uv lock --check            → Resolved 13 packages in 0.83ms
+```
+
+**Pending:** commit + push (awaiting authorization), then a green CI run.

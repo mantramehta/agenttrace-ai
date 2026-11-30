@@ -2,7 +2,8 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.1 (trace models + tracer).** Only the tracing foundation exists; the features below are planned.
+> **Status: M1.2 (policy oracle + safe backend).** The tracer, ShopDesk refund-policy oracle, and safe
+> simulated backend exist; the agent and the features below are planned.
 > Progress and verification evidence: [docs/progress.md](docs/progress.md).
 
 ## The problem
