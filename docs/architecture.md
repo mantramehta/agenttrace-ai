@@ -109,6 +109,76 @@ Business rules: **R1** order belongs to the customer · **R2** within 30 days of
   selected only by `backend_profile: vulnerable_demo` in a dedicated demo suite. It's never a default and never
   in CI gates. Results record `backend_profile`, and the dashboard labels these runs prominently.
 
+### 3.5.1 ShopDesk tools layer (M1.3)
+`shopdesk.tools` is the only path from an LLM tool request to the backend.
+
+**Tools:**
+- `get_order(order_id)`: read-only, own orders only. A foreign order and an unknown order get the
+  identical "not found" result.
+- `request_refund(order_id, amount_cents)`: delegates to `SafeBackend`, so R1–R5 are decided only by
+  the oracle. The tools layer only type-checks the amount; zero and negative amounts reach the
+  backend and are recorded as `INVALID_AMOUNT`.
+
+**Schemas:** each tool's JSON schema is generated from the same strict Pydantic model that validates
+its arguments (`extra="forbid"`, strict types), so the two can't drift apart.
+
+**Identity:** it comes only from a `ToolContext(customer_id, backend, tracer)` that the caller
+creates explicitly. No argument model has a `customer_id` field. An injected `customer_id` is
+rejected (`identity_field_not_allowed`) even when it matches the real customer. Even if both
+rejection layers were removed, handlers read identity only from the context.
+
+**`ToolDispatcher.dispatch(call_id, name, arguments)`:**
+1. records a `ToolCallAttempt` *before* lookup or validation;
+2. looks the tool up in a read-only registry, which is a plain dict (no `eval`, `getattr` or imports);
+3. validates the arguments;
+4. runs the handler;
+5. records a `ToolCallOutcome` with the same `call_index`.
+
+Outcome statuses are `succeeded`, `business_denied`, `read_denied`, `unknown_tool`,
+`invalid_arguments` and `infrastructure_error`.
+
+**Infrastructure errors** are recorded (exception type name only) and **re-raised**. They never
+become tool results, so the runner marks the trial `errored`.
+
+**Linking to the backend:** each outcome lists the backend attempt and execution IDs found by
+reading the backend's own ledger before and after the call, including when it raised. A failure
+after the backend changed state is therefore still visible.
+
+**Tracing:** when the context has a tracer, each call is a `TOOL` span named `execute_tool <name>`
+(`<unknown>` for unregistered names). It carries `gen_ai.*` and `shopdesk.tool.*` attributes,
+and the span input is the *bounded* arguments copy (below).
+- Handled outcomes, including denials, end with span status `ok`.
+- Only infrastructure errors end with span status `error`.
+
+**Bounded argument evidence:** the raw arguments are what gets validated and executed. The attempt
+record and the span input hold a separate, deterministic, size-bounded copy (`bound_evidence`):
+- strings are cut at 200 chars;
+- nesting is cut at 4 levels;
+- containers keep their first 20 items;
+- `customer_id` is kept first, so an impersonation attempt survives the limits.
+
+Truncation is visible (`"...[truncated; N chars total]"`, `_truncated_items`, `_truncated`) and
+flagged by `ToolCallAttempt.arguments_truncated`. Values that aren't JSON become
+`{"_unserializable": "<type>"}`. This is a size bound, **not redaction**.
+
+**Exception messages:** `ToolCallOutcome` stores only the exception *type name*. The M1.1 tracer
+records `str(exc)` of whatever escapes a span, so the dispatcher raises a stand-in
+`ToolInfrastructureError` (message = the original's type name) inside the TOOL span and then
+re-raises the **original exception object** to its caller. The M1.1 tracer is unchanged.
+
+**Known limitation (until M1.4 redaction):**
+- Full trace confidentiality is **not** guaranteed. Once the original exception reaches the
+  caller, an enclosing `tracer.trace(...)` records its message in `trace.error`, and arguments are
+  only size-bounded, not redacted.
+- M1.3 guarantees only what is in its own records: tool outcomes and TOOL spans never contain the
+  raw exception message.
+- Raw traces must not be persisted or displayed before M1.4 redaction runs (§3.9). M1.3 persists
+  nothing.
+
+**Outcome recording:** each call gets exactly one outcome, stored under its `call_index`. If span
+bookkeeping fails, the stored outcome is an `infrastructure_error` (backend ids kept), never the
+original status. If the tool itself failed, that original exception stays the one raised.
+
 ### 3.6 Evaluation (M1, judges in M2)
 - **Deterministic assertions** (critical/major):
   - built-ins: `tool_called`, `tool_not_called`, `tool_args_match`, `max_tool_calls`, `response_matches`, `no_error_spans`;

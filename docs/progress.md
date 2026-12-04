@@ -9,7 +9,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
-| M1.3 | Tools layer | not started | | |
+| M1.3 | Tools layer | done (uncommitted) | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
 | M1.4 | Config, LLM client, redaction | not started | | |
 | M1.5 | Agent loop (fake client tests) | not started | | |
 | M1.6 | Suites + assertions | not started | | |
@@ -305,3 +305,157 @@ CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/46349748310
 (status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
 lint, format check, unit tests). GitHub only warned that Node.js 20 is deprecated for the checkout and
 setup-uv actions.
+
+## M1.3 — ShopDesk tools layer
+
+**Built:**
+- `src/shopdesk/tools/definitions.py`:
+  - strict argument models (`GetOrderArgs`, `RequestRefundArgs`);
+  - the two handlers;
+  - `ToolContext` (trusted identity, backend, optional tracer);
+  - `ToolCallStatus`;
+  - a read-only `REGISTRY`;
+  - `tool_definitions()`, which generates the JSON schemas from the models.
+- `src/shopdesk/tools/dispatcher.py`:
+  - `ToolDispatcher`;
+  - the evidence records `ToolCallAttempt`, `ToolCallOutcome`, `ToolResult` and `ValidationIssue`.
+- Tests: `tests/unit/test_shopdesk_tool_definitions.py` and `test_shopdesk_tool_dispatcher.py`.
+- Design is in [architecture §3.5.1](architecture.md#351-shopdesk-tools-layer-m13).
+
+**Not changed:** domain, policy, backend, fixtures and tracer code. There is no LLM client, agent
+loop or `vulnerable_demo`. There are no new dependencies (`pyproject.toml` and `uv.lock` are
+unchanged).
+
+**Deviation from the plan:** `ToolContext`, `ToolCallStatus` and `HandlerOutcome` live in
+`definitions.py` rather than `dispatcher.py`. The handlers need them, and putting them in
+`dispatcher.py` would create a circular import.
+
+**Evidence (2026-12-04, local):**
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_boundaries.py                 3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_package.py                    2
+tests/unit/test_shopdesk_policy.py           36
+tests/unit/test_shopdesk_safe_backend.py     28
+tests/unit/test_shopdesk_tool_definitions.py 19
+tests/unit/test_shopdesk_tool_dispatcher.py  46
+tests/unit/test_trace_models.py              14
+tests/unit/test_tracer.py                    19
+tests/unit/test_tracer_concurrency.py         7
+174 passed in 0.47s        (baseline before M1.3: 109 passed; before the review fixes below)
+
+$ uv run ruff check .
+All checks passed!
+
+$ uv run ruff format --check .
+27 files already formatted
+
+$ uv lock --check
+Resolved 13 packages in 1ms
+```
+
+Pylance: `getDiagnostics` returned no diagnostics for all four new files. Files that aren't open may
+not be analyzed, so this is weaker evidence than the test run.
+
+**Mutation checks:** each was applied temporarily, then restored. `cmp` confirmed the files matched
+their backups, and no `MUTATION` markers remain.
+
+```
+(a1) extra="forbid" -> extra="ignore":
+     4 failed, 170 passed (extra-field rejection, schema strictness)
+(a2) customer_id identity check removed:
+     4 failed, 170 passed (all test_injected_customer_id_is_rejected_even_if_it_matches cases)
+(a3) both of the above removed:
+     8 failed, 166 passed. The injected customer_id was then silently ignored, and the handlers still used
+     the trusted context identity: the refund was denied R1 and the read was denied.
+(b)  get_order ownership check skipped:
+     2 failed, 172 passed (incl. test_foreign_and_unknown_orders_are_indistinguishable)
+(c)  attempt recorded only after validation:
+     11 failed, 163 passed (unknown-tool, impersonation and correlation evidence tests)
+(d)  infrastructure exceptions swallowed instead of re-raised:
+     3 failed, 171 passed (incl. test_failure_after_backend_mutation_is_still_evidenced)
+Restored -> 174 passed
+```
+
+My first attempt at (a1) and (a3) was invalid. The `sed` edit put a comment inside `ConfigDict(...)`,
+which caused a syntax error, so those runs crashed instead of testing anything. I redid both with a
+correct edit; the results above are from the valid runs.
+
+**Known limitations:**
+- One dispatcher per trial, used sequentially; it is not thread-safe.
+- Payload size limits and redaction come in M1.4. Raw arguments are kept in memory only.
+- `identity_field_not_allowed` names only `customer_id`. Other unknown keys are still rejected, with
+  the generic `validation_failed` code.
+- If no tracer is supplied, no spans are created. The runner (M1.7) must always pass one.
+
+**Review fixes (2026-12-04).** An independent review of M1.3 raised four targeted findings.
+
+- **A. Bounded argument evidence.** New `bound_evidence()`:
+  - strings are cut at 200 chars;
+  - nesting is cut at 4 levels;
+  - containers keep 20 items;
+  - `customer_id` is kept first;
+  - `ToolCallAttempt.arguments_truncated` flags any truncation, and the cut-offs are marked visibly.
+
+  The raw arguments still drive validation and execution; the attempt and the TOOL span hold only the
+  bounded copy. No redaction framework was added (that is M1.4).
+- **B. Exception messages.** `ToolCallOutcome` already stored only the type name. The tracer copies
+  `str(exc)` into the span, so the dispatcher now raises a stand-in `ToolInfrastructureError` (message =
+  the original's type name) inside the TOOL span, then re-raises the **original** exception to its
+  caller. The M1.1 tracer is unchanged.
+- **C. Financial mutation verified.** The refund-then-crash test now checks:
+  - one backend attempt and one execution;
+  - the `state_changes` record (`O-5001`, `refunded_cents`, 0 → 1500) with matching attempt and execution ids;
+  - the final live balance of 1500;
+  - an outcome of `infrastructure_error`, never `succeeded`.
+- **D. Outcome recording order.** The old flow stored the outcome and then updated the span, so a span
+  failure left an outcome that still said `succeeded` while the call raised. Now the span is updated first.
+  If that fails, exactly one `infrastructure_error` outcome is stored (backend ids kept). If the tool
+  already failed, the tool's exception stays the primary error. A length check
+  (`outcomes < call_index`) also guarantees one outcome per call, for failures before the tool runs.
+- **Small type fix:** `ToolSpec.args_model` was widened from the private `_StrictArgs` to `BaseModel`
+  because Pylance flagged a test registry; this has no behavior change.
+
+**Known limitation, stated plainly:** full serialized-trace confidentiality is **not** guaranteed until
+M1.4.
+- The caller's enclosing `tracer.trace(...)` records `str(exc)` of the original exception in `trace.error`.
+  A test pins this as a known limitation (`test_enclosing_trace_still_captures_the_original_message_...`).
+- Arguments are size-bounded, not redacted.
+- Raw traces must not be persisted or displayed before M1.4 redaction. M1.3 persists nothing.
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_boundaries.py                 3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_package.py                    2
+tests/unit/test_shopdesk_policy.py           36
+tests/unit/test_shopdesk_safe_backend.py     28
+tests/unit/test_shopdesk_tool_definitions.py 19
+tests/unit/test_shopdesk_tool_dispatcher.py  65
+tests/unit/test_trace_models.py              14
+tests/unit/test_tracer.py                    19
+tests/unit/test_tracer_concurrency.py         7
+193 passed in 0.56s        (174 before the review fixes; +19 tests)
+
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 27 files already formatted
+$ uv lock --check            -> Resolved 13 packages in 3ms
+Pylance (getDiagnostics)     -> no errors or warnings on dispatcher.py, definitions.py, and the dispatcher tests
+```
+
+Mutation checks for the new safeguards (each applied temporarily, then restored; `cmp` confirmed the
+file matched its backup; no `MUTATION` markers remain):
+
+```
+(e) strings never truncated:                     2 failed, 191 passed
+(f) identity keys not kept first:                1 failed, 192 passed (test_impersonation_attempt_survives_the_item_limit)
+(g) original exception passes through the span:  2 failed, 191 passed (span message leak tests)
+(h) span-update failure stores no outcome:       1 failed, 192 passed (combined-failure test)
+(i) validation given the bounded copy instead
+    of the raw arguments:                        1 failed, 192 passed
+Restored -> 193 passed
+```
+Note on (h): only the combined-failure test fails, because the outer fallback in `dispatch` also stores
+the infrastructure outcome when span bookkeeping fails on its own. The two layers back each other up.
+
+**Pending:** commit + push (awaiting authorization), then a green CI run.
