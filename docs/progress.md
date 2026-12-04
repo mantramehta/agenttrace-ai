@@ -9,7 +9,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M0 | Repository setup, tooling, docs, offline CI | done | 2026-11-24 | [M0 log](#m0--repository-setup) |
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
-| M1.3 | Tools layer | done (uncommitted) | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
+| M1.3 | Tools layer | done | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
 | M1.4 | Config, LLM client, redaction | not started | | |
 | M1.5 | Agent loop (fake client tests) | not started | | |
 | M1.6 | Suites + assertions | not started | | |
@@ -458,4 +458,8 @@ Restored -> 193 passed
 Note on (h): only the combined-failure test fails, because the outer fallback in `dispatch` also stores
 the infrastructure outcome when span bookkeeping fails on its own. The two layers back each other up.
 
-**Pending:** commit + push (awaiting authorization), then a green CI run.
+**Commit and CI (2026-12-04):** commit `76498183b6750542c43b7cd09f3c6c925375c398`
+("feat(shopdesk): implement secure tools layer and evidence tracking"), pushed to `origin/main`.
+CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/47308074447
+(status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
+lint, format check, unit tests).
