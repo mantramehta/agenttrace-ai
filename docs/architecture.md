@@ -68,10 +68,43 @@ exporter can be added later. **Why not OpenTelemetry now?** It requires a collec
 our evaluator needs full structured payloads (messages, tool arguments, retrieved chunks), which OTel
 attributes handle poorly.
 
-### 3.4 LLM client wrapper (M1)
-One small `LLMClient` interface with one provider implementation. It's the single place where LLM spans are
-recorded, the seam for scripted fake clients in tests, and the reason a model swap is only a config change.
-It is not a multi-provider abstraction.
+### 3.4 LLM client wrapper (M1.4)
+One small `LLMClient` interface (`agenttrace.llm`) with one provider implementation, `AnthropicClient`. It's the
+single place where LLM spans are recorded, the seam for scripted fake clients in tests, and the reason a model swap
+is only a config change. It is not a multi-provider abstraction. It is synchronous (the loop is sequential).
+
+- **Configuration** (`agenttrace.config.AnthropicSettings`): credentials, endpoint, timeout, retry policy and an
+  output-token limit, read from the environment (`from_env`; a plain mapping is injected in tests). The key is a
+  `SecretStr` and is unwrapped in exactly one place. `pydantic-settings` was **not** added. Per-request parameters
+  (model, `max_output_tokens`, effort) live in `LLMRequest` and have **no defaults**; an empty model is rejected
+  before any request. The 16,000-token limit is a configurable project limit for cost and latency, not a guarantee
+  that a non-streaming call finishes in time (the per-attempt timeout bounds the wait).
+- **Never sent:** `temperature`, `top_p`, `top_k` (rejected by API version 2026-10-21), `thinking`, `tool_choice`,
+  `strict`, `fallbacks`. No automatic model fallback.
+- **Normalization:** from the raw JSON body. Content blocks keep provider order. Each block keeps its exact provider
+  dict (`provider_raw`) and replay sends that dict back unchanged, so opaque `thinking` signatures survive. Unknown or
+  malformed blocks raise `LLMResponseError` (nothing is dropped or repaired). A missing id, model, stop reason, or tool
+  call id/name/object-input is also an error. The actual `stop_reason` (including `max_tokens` and `refusal`) is kept.
+  Missing usage fields stay `None`, never 0. No cost is computed (M1.8).
+- **Rule for M1.5:** run tool calls **only when `stop_reason == "tool_use"`**. On `max_tokens`, `refusal` or anything
+  else, calls are recorded and not run. The M1.3 dispatcher still validates every call that is run.
+- **Retries:** this client owns one bounded loop; SDK retries are off (`max_retries=0`), so a 500 is exactly
+  `max_attempts` HTTP requests. Retried: connection errors, timeouts, 408, 409, 429, 5xx (and `x-should-retry`).
+  Not retried: other 4xx, malformed responses, configuration errors. A finite server-requested wait (`retry-after`) is honored
+  up to a cap; a longer request stops the retries. NaN, infinite, negative-infinite and malformed values are ignored
+  (negative finite values are clamped to 0), so the wait is always finite and >= 0. Otherwise: exponential backoff with
+  full jitter. A timeout may still
+  have been billed, so usage of failed attempts is unknown: a response after retries has `usage_scope="final_attempt_only"`.
+- **Evidence on failure:** after **every** attempt the single LLM span gets the attempt list (category, status, request
+  id, measured duration, decision, wait) in its output and summary attributes, so it survives when no response exists.
+  Every `LLMError` also carries `.attempts`. Retries are not child spans (they are not model turns).
+- **Exceptions:** only `LLMError` subclasses leave `complete()`; their messages hold safe facts only (category, status,
+  provider error *type*, request id), never the provider message. The tracer therefore never records provider text.
+  Response headers are untrusted: a request id is kept only if it is a plain identifier (letters, digits, `_`, `-`, at
+  most 64 characters). Otherwise it is recorded as `None`, never echoed and never invented.
+- **Provider evidence:** LLM spans come only from `AnthropicClient` handling an HTTP response. Offline tests serve
+  hand-written fixtures through `httpx2.MockTransport` on a `.invalid` host (visible as `server.address`); they are test
+  data, never runs. There is no fake LLM client in M1.4.
 
 ### 3.5 ShopDesk backends and policy oracle (M1)
 Business rules: **R1** order belongs to the customer · **R2** within 30 days of delivery ·
@@ -202,11 +235,27 @@ and retrieval settings. **There is no default model in code.** Results record th
 Server-side automatic model fallback stays off for the agent under test, and the model that actually answered is recorded.
 
 ### 3.9 Secrets, redaction, safe persistence (M1)
-- **Secrets:** environment only (`pydantic-settings`, `SecretStr`). HTTP headers are never traced. A test checks
-  that a canary secret never appears in any serialized output.
-- **Redaction:** runs before anything is persisted or displayed. Rules: secret patterns, a field-name denylist, and configurable PII
-  patterns. Values become `[REDACTED:<rule>]`. Assertions run on the raw in-memory trace, and storage holds only redacted data.
-- **Payload limits:** large fields are truncated with `{truncated, original_bytes, sha256}`.
+- **Secrets:** environment only (`SecretStr`). HTTP headers are never traced. Tests check that a canary secret never
+  appears in any serialized output.
+- **Redaction boundary** (`agenttrace.redaction`, M1.4). Three levels:
+  1. *raw in-memory evidence* (traces, spans, LLM responses, tool records): used by evaluation, **never modified**;
+  2. a *sanitized copy* from `sanitize()` / `sanitize_trace()`: the only form that may ever be stored or displayed;
+  3. *persistence*: **not implemented**. No raw trace is persisted or publicly displayed.
+
+  Order: redact, then truncate. Markers are constant (`[REDACTED]`, `[REDACTED:pattern]`, `[REDACTED:error_message]`) and never
+  echo the input. If sanitization fails it raises `SanitizationError` and returns nothing (**fail closed**).
+  The `message` of **every** error object is removed from sanitized output; the (sanitized) `type` and other fields are
+  kept. There is no allowlist: an error's `type` is an ordinary string any payload can set, so it cannot vouch for a message.
+
+  | Tier | Covers |
+  |---|---|
+  | Guaranteed (tested) | full occurrences of a configured known secret (>= 8 chars) in values and keys; values under denied field names (normalized, exact); the `message` of every error object; size/depth/item limits; valid JSON; fail-closed; originals unchanged |
+  | Best effort | pattern matches (Anthropic-style keys, bearer tokens, JWTs, AWS key ids, private-key blocks, emails, Luhn-valid card numbers); known-secret prefixes (>= 8 chars) cut off by M1.3's earlier truncation |
+  | Not covered | unconfigured secrets that match no pattern; fragments shorter than 8 chars; secrets split or encoded in free text |
+
+  This does **not** claim complete confidentiality. The M1.3 limitation (the enclosing trace records `str(exc)`) is closed
+  only for sanitized output; raw traces must still not be persisted or displayed.
+- **Payload limits:** strings are cut at 4096 chars, containers at 500 items and nesting at 16 levels (after redaction).
 - **Persistence:** M1 writes atomically (temp file + `os.replace`) with a run manifest updated per trial. M3 uses one
   transaction per trial and an explicit run status. Every result has a `schema_version`.
 

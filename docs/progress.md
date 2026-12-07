@@ -10,7 +10,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
 | M1.3 | Tools layer | done | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
-| M1.4 | Config, LLM client, redaction | not started | | |
+| M1.4 | Config, LLM client, redaction | verified locally, awaiting review (uncommitted) | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
 | M1.5 | Agent loop (fake client tests) | not started | | |
 | M1.6 | Suites + assertions | not started | | |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | not started | | |
@@ -463,3 +463,185 @@ the infrastructure outcome when span bookkeeping fails on its own. The two layer
 CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/47308074447
 (status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
 lint, format check, unit tests).
+
+## M1.4 — Configuration, LLM client, and redaction
+
+**No paid or real LLM call was made, and no real credential was used.** The only key in any test is a
+synthetic canary string, and all provider responses are hand-written fixtures. They are served by
+`httpx2.MockTransport` from a `.invalid` host, so they are test data, never runs.
+
+**Built:**
+- `src/agenttrace/config.py`: `AnthropicSettings` with `from_env()` and `LLMConfigurationError`.
+- `src/agenttrace/llm/`:
+  - `types.py`: blocks, `Message`, `LLMRequest`, `Usage`, `AttemptRecord`, `LLMResponse`;
+  - `errors.py`;
+  - `retry.py`: pure `classify`, `retry_after_seconds` and `next_delay`;
+  - `anthropic_client.py`: `AnthropicClient`, `to_anthropic_params` and `normalize_response`.
+- `src/agenttrace/redaction.py`: `sanitize`, `sanitize_trace` and `SanitizationError`.
+- `attributes.py`: two constants (`gen_ai.request.max_tokens`, `server.address`).
+- Tests: `test_config.py`, `test_llm_types.py`, `test_llm_retry.py`, `test_anthropic_client.py`,
+  `test_redaction.py` and `test_redaction_tool_evidence.py`.
+- Docs: architecture §3.4 and §3.9, README status, `.env.example` placeholders.
+- Not built: agent loop, fake LLM client, streaming, async, cost calculation, persistence.
+  shopdesk, the tracer's behavior and the M1.3 dispatcher are unchanged.
+
+**Dependency:** `uv add "anthropic>=2.17,<3"`, run by the user.
+- Resolved: `anthropic 2.17.0`, `httpx2 2.18.0`, `anyio 4.16.0`, `jiter 0.19.0`, `sniffio 1.3.1`,
+  `docstring-parser 0.18.0` and `opentelemetry-api 1.46.1`.
+- `opentelemetry-api` is only the API package. It does nothing unless a tracer provider is registered, and we
+  register none, so the "no OpenTelemetry SDK" decision stands.
+- `uv.lock` now has 25 packages. `pydantic-settings` was not added.
+
+**Evidence (2026-12-07, local):**
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_anthropic_client.py           37
+tests/unit/test_boundaries.py                  3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_config.py                     21
+tests/unit/test_llm_retry.py                  22
+tests/unit/test_llm_types.py                  13
+tests/unit/test_package.py                     2
+tests/unit/test_redaction.py                  35
+tests/unit/test_redaction_tool_evidence.py     5
+tests/unit/test_shopdesk_policy.py            36
+tests/unit/test_shopdesk_safe_backend.py      28
+tests/unit/test_shopdesk_tool_definitions.py  19
+tests/unit/test_shopdesk_tool_dispatcher.py   65
+tests/unit/test_trace_models.py               14
+tests/unit/test_tracer.py                     19
+tests/unit/test_tracer_concurrency.py          7
+326 passed in 6.11s        (baseline before M1.4: 193 passed; +133 tests; before the review fixes below)
+
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 40 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 1ms
+Pylance (getDiagnostics, Warning and above) -> []  (open files only, so weaker evidence than the tests)
+```
+
+**Mutation checks.** Each was one line, applied temporarily; the files were then restored, `cmp` confirmed
+they matched backups, and no markers remain.
+
+```
+1. 401/4xx classified retryable:                 10 failed, 316 passed (rejected-not-retried + classification tests)
+2. SDK max_retries left on (2):                   4 failed, 322 passed (took 4m12s: the SDK really retried and slept)
+3. attempt evidence not written on failure:       1 failed, 325 passed (test_exhausted_retries_keep_full_evidence...)
+4. missing usage becomes 0:                       1 failed, 325 passed (test_missing_usage_stays_unknown)
+5. opaque thinking block rebuilt, not kept:       1 failed, 325 passed (test_provider_blocks_replay_exactly_in_order)
+6. unsupported blocks silently skipped:           1 failed, 325 passed (the server_tool_use malformed case)
+7. truncation before redaction:                   1 failed, 325 passed (test_secret_straddling_the_string_limit...)
+8. sanitizer returns raw data on error:           2 failed, 324 passed (fail-closed tests)
+9. provider error text used in our exception:     1 failed, 325 passed (test_no_provider_message_or_key_leaks...)
+Restored -> 326 passed
+```
+
+**Issues found and fixed during verification:**
+- Invalid settings checked across the whole model produced a message with no field name. They are now
+  per-field validators, so messages name the environment variable and never its value.
+- A transient-category failure that was no longer retried (for example `x-should-retry: false` on a 500) was
+  reported as "rejected". It is now `LLMRetriesExhausted`.
+- Ruff flagged one unused import and one long test line.
+
+**Deviations from the approved plan:**
+- `AnthropicClient` has an extra injectable `clock` argument (to test an HTTP-date `retry-after`).
+- `Message` rejects block types that don't fit the role (tool results only in user messages, tool calls and
+  provider blocks only in assistant messages), and the first message must be a user message.
+- `ProviderBlock` checks that `provider_raw["type"]` equals `provider_type`.
+- (Superseded by review fix B: the error-type allowlist no longer exists.)
+- `LLMResponse.latency_ms` and `usage_scope` are `None` on a bare `normalize_response` result and are set by the
+  client.
+
+**Known limitations:**
+- Redaction guarantees configured known secrets (>= 8 chars) and denied field names. Pattern matching and
+  cut-off prefixes are best effort. Arbitrary unconfigured secrets, fragments shorter than 8 characters and
+  secrets split or encoded in free text are **not** covered (a test pins the short-fragment case).
+- Raw traces still must not be persisted or displayed. Persistence is not implemented.
+- A timed-out attempt may still have been billed. Its usage is unknown, so a response after retries is marked
+  `usage_scope="final_attempt_only"`.
+- No cost is calculated (M1.8). The client is synchronous and non-streaming, with a configurable 16,000
+  `max_output_tokens` limit that is not a completion guarantee.
+- Not verified against the live API: all provider behavior here is checked against documented formats only.
+  The first real call (M1.8) is the real test of the adapter.
+- **M1.5 rule:** dispatch tool calls only when `stop_reason == "tool_use"`.
+
+**Review fixes (2026-12-07).** An independent review of M1.4 found two security edge cases and one
+robustness issue.
+
+- **A. Untrusted request ids.** Response headers are untrusted, and the `request-id` header was copied into
+  exception messages and trace metadata.
+  - Now `_safe_request_id` keeps a value only if it is a plain identifier (letters, digits, `_`, `-`, at most 64
+    characters). Anything else becomes `None`: not echoed, not invented. This applies on the success path and the
+    error path, so messages, attempt records and span attributes stay bounded.
+  - Tests cover:
+    - a normal id (kept);
+    - an oversized id (5000 and 65 characters);
+    - ids with spaces, `;password=` text and path-like text;
+    - an empty id;
+    - a malformed id on a successful response.
+  - Each test serializes `span.error`, `trace.error`, the exception text and the attempt records, and checks that
+    the canary is absent.
+  - (A non-ASCII header can't be built by `httpx2`, so it can't occur in this harness.)
+- **B. Error-type spoofing.** The sanitizer kept an error's `message` when its `type` string matched an allowlist,
+  but any payload can claim any type.
+  - Removed the allowlist (`DEFAULT_SAFE_ERROR_TYPES` and the `safe_error_types` parameter, which now raises
+    `TypeError`).
+  - The `message` of **every** error object is now replaced with `[REDACTED:error_message]`. The type and other
+    fields are kept (and sanitized). Raw evidence is unchanged.
+  - Tests: spoofed allowlisted types and empty or arbitrary types, with a canary in the message; a spoofed error
+    nested in tool output; and the real-trace test updated, since the tool stand-in error's message is now removed
+    too.
+- **C. Non-finite Retry-After.** `retry_after_seconds` now rejects NaN and infinities (and values like `1e999`)
+  for both `retry-after` and `retry-after-ms`, and clamps negative finite values to 0.
+  - An unusable millisecond header falls back to the seconds header.
+  - `next_delay` treats a non-finite server wait as absent and backs off, so it never returns a non-finite or
+    negative wait.
+  - Tests: pure-function tables, plus a client test where 429 with `retry-after: nan|inf|-inf|1e999|soon` gets
+    an ordinary finite backoff. The sleep is injected, so nothing really waits.
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_anthropic_client.py           50
+tests/unit/test_boundaries.py                  3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_config.py                     21
+tests/unit/test_llm_retry.py                  56
+tests/unit/test_llm_types.py                  13
+tests/unit/test_package.py                     2
+tests/unit/test_redaction.py                  38
+tests/unit/test_redaction_tool_evidence.py     5
+tests/unit/test_shopdesk_policy.py            36
+tests/unit/test_shopdesk_safe_backend.py      28
+tests/unit/test_shopdesk_tool_definitions.py  19
+tests/unit/test_shopdesk_tool_dispatcher.py   65
+tests/unit/test_trace_models.py               14
+tests/unit/test_tracer.py                     19
+tests/unit/test_tracer_concurrency.py          7
+376 passed in 3.28s        (326 before these fixes; +50 tests)
+
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 40 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 0.87ms
+```
+
+Targeted mutation checks (one line each, restored and confirmed with `cmp`, no markers left):
+
+```
+A1. request id trusted on the error path:         6 failed, 370 passed
+A2. request id trusted on the success path:       1 failed, 375 passed
+A3. request id bound removed:                     7 failed, 369 passed
+B1. message kept if type starts with "agenttrace": 2 failed, 374 passed (spoofed-type tests)
+B2. error messages not redacted:                  9 failed, 367 passed
+C1. NaN/inf accepted as a wait:                  17 failed, 359 passed
+C2. next_delay trusts a non-finite server wait:   6 failed, 370 passed
+C3. negative wait not clamped:                    2 failed, 374 passed
+Restored -> 376 passed
+```
+
+**Remaining limitations (unchanged or sharpened):**
+- Sanitized output now loses the `message` of *every* error, including our own safe `LLMError` messages. The
+  facts they carry (status, category, request id) are still in the attempt records, whose fields are kept.
+- A request id that is not a plain identifier is dropped, so a nonstandard provider id format would be lost
+  as evidence. Real ids are `req_` plus alphanumerics.
+- Everything else from the earlier limitations still applies: best-effort patterns, no full confidentiality,
+  no persistence, no live-API verification.
+
+**Pending:** independent code review, then commit + push (awaiting authorization), then a green CI run.

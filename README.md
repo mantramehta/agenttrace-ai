@@ -2,8 +2,9 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.3 (tools layer).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
-> and secure tools layer exist; the LLM client, agent loop, and the features below are planned.
+> **Status: M1.4 (configuration, LLM client, redaction).** The tracer, ShopDesk refund-policy oracle,
+> safe simulated backend, secure tools layer, a single Anthropic client, and a redaction boundary exist
+> (all tested offline; no paid LLM call has been made). The agent loop and the features below are planned.
 > Progress and verification evidence: [docs/progress.md](docs/progress.md).
 
 ## The problem
