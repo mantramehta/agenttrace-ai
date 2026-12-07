@@ -10,7 +10,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.1 | Trace model + tracer | done | 2026-11-26 | [M1.1 log](#m11--trace-models-and-tracer) |
 | M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
 | M1.3 | Tools layer | done | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
-| M1.4 | Config, LLM client, redaction | verified locally, awaiting review (uncommitted) | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
+| M1.4 | Config, LLM client, redaction | done | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
 | M1.5 | Agent loop (fake client tests) | not started | | |
 | M1.6 | Suites + assertions | not started | | |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | not started | | |
@@ -644,4 +644,8 @@ Restored -> 376 passed
 - Everything else from the earlier limitations still applies: best-effort patterns, no full confidentiality,
   no persistence, no live-API verification.
 
-**Pending:** independent code review, then commit + push (awaiting authorization), then a green CI run.
+**Commit and CI (2026-12-07):** commit `97966415d538bca1bf090e6b0d6be4374a40ef2f`
+("feat(agenttrace): add LLM client, configuration and redaction"), pushed to `origin/main`.
+CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/47789732882
+(status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
+lint, format check, unit tests). The independent review fixes (A, B, C above) are included in this commit.
