@@ -48,6 +48,31 @@ we observe, and owning it puts every LLM and tool call through code where we rec
 Frameworks hide the loop, and hosted runtimes execute tools out of our reach, so we couldn't
 sandbox side effects.
 
+**Built in M1.5** (`shopdesk.agent`): `ShopDeskAgent(llm, backend, config, tracer).run(customer_id=..., message=...)`.
+- `customer_id` is a trusted argument from the session; tool arguments go unchanged to the M1.3 dispatcher, which
+  rejects any `customer_id` in them. Refund rules stay in the backend; nothing is duplicated in the loop.
+- `AgentConfig` requires `model` and `max_output_tokens` (no defaults) and bounds `max_llm_turns` (default 6) and
+  `max_tool_calls` (default 8) independently. No built-in system prompt yet (it comes with version config, M1.6).
+- Each request carries a frozen snapshot of the conversation. Assistant turns are appended with
+  `response.as_assistant_message()`, so provider blocks (thinking signatures, tool-use ids) are replayed unchanged. Each
+  tool batch's results go back in one user message, in call order, with the provider-issued ids.
+- **A whole tool batch is checked before any of it runs:** `stop_reason == "tool_use"`, at least one call, call ids present,
+  at most 100 characters, unique within the batch and never seen earlier in the conversation, the batch fits the remaining
+  tool budget, and an LLM turn remains to return the results. Otherwise nothing in the batch runs. Unique ids are not
+  financial idempotency: the backend's rules (R1-R5, cumulative) decide every refund.
+- **`tool_calls_executed`** counts dispatches that *returned* (successes, denials and invalid-argument results). A dispatch
+  that raises is not counted, even if the backend changed state first; it is found in `tool_attempts` / `tool_outcomes`
+  (status `infrastructure_error`, with the backend ids observed) and in the backend's own ledger.
+- **Results vs errors.** Agent behavior returns an `AgentResult` with a status: `completed` (end_turn, no tool calls,
+  non-blank text; the only status with `final_text`), `refused`, `max_tokens`, `unexpected_stop`, `invalid_tool_batch`,
+  `turn_limit`, `tool_limit`. Evaluation (M1.6) judges these. Infrastructure failures (LLM client, tools, backend, bugs)
+  raise `AgentRunError`: the original exception is `__cause__`, the message is a fixed safe string
+  (`"agent run failed: <type>"`), and `.partial` holds the evidence gathered so far. No reply or tool result is ever invented.
+- **Tracing.** The caller owns the trace; `run()` opens one AGENT span (when a tracer is given). LLM spans come only from
+  the real `AnthropicClient`, TOOL spans only from the dispatcher; both nest under AGENT. AGENT is `ok` for every
+  `AgentResult` and `error` only when `AgentRunError` passes through. A test-only `FakeLLMClient` creates no spans, so fake
+  runs contain no LLM spans.
+
 ### 3.3 Tracer (M1)
 Our own small tracer (`agenttrace.tracing`, built in M1.1). A `Span` has `span_id, trace_id,
 parent_span_id, kind (agent|llm|tool|retrieval|judge), name, status (running|ok|error|incomplete), start_time,

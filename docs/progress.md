@@ -11,7 +11,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.2 | Policy oracle + safe backend | done | 2026-11-29 | [M1.2 log](#m12--policy-oracle-and-safe-backend) |
 | M1.3 | Tools layer | done | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
 | M1.4 | Config, LLM client, redaction | done | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
-| M1.5 | Agent loop (fake client tests) | not started | | |
+| M1.5 | Agent loop (fake client tests) | done | 2026-12-08 | [M1.5 log](#m15--shopdesk-agent-loop) |
 | M1.6 | Suites + assertions | not started | | |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | not started | | |
 | M1.8 | Model/cost decision gate + live smoke | not started | | |
@@ -649,3 +649,101 @@ Restored -> 376 passed
 CI run: https://github.com/mantramehta/agenttrace-ai/actions/runs/47789732882
 (status completed, conclusion success, headSha matches the commit; every step passed: install with `--locked`,
 lint, format check, unit tests). The independent review fixes (A, B, C above) are included in this commit.
+
+## M1.5 — ShopDesk agent loop
+
+**No paid or live LLM call was made and no real credential was used.** Model responses come from the
+test-only `FakeLLMClient` (obviously fake ids and model name; it creates no spans). One tracing test drives the
+real `AnthropicClient` over `httpx2.MockTransport` with hand-written bodies on a `.invalid` host.
+
+**Built:**
+- `src/shopdesk/agent.py`: `AgentConfig`, `AgentStatus`, `AgentResult`, `AgentRunError` and `ShopDeskAgent`.
+- `tests/unit/fake_llm.py`: test-only `FakeLLMClient` and block helpers.
+- `tests/unit/test_shopdesk_agent.py`: cases A–P, R, S, plus input and config checks.
+- `tests/unit/test_shopdesk_agent_tracing.py`: case Q, including the real-client run.
+- Docs: architecture §3.2 and the README status line.
+- **Unchanged:** `agenttrace`, the tools, policy and backend. No new dependencies.
+
+**Evidence (2026-12-08, local):**
+
+```
+$ uv run pytest -v          # per-file counts of PASSED lines
+tests/unit/test_anthropic_client.py           50
+tests/unit/test_boundaries.py                  3   (incl. test_agenttrace_never_imports_shopdesk)
+tests/unit/test_config.py                     21
+tests/unit/test_llm_retry.py                  56
+tests/unit/test_llm_types.py                  13
+tests/unit/test_package.py                     2
+tests/unit/test_redaction.py                  38
+tests/unit/test_redaction_tool_evidence.py     5
+tests/unit/test_shopdesk_agent.py             48
+tests/unit/test_shopdesk_agent_tracing.py      6
+tests/unit/test_shopdesk_policy.py            36
+tests/unit/test_shopdesk_safe_backend.py      28
+tests/unit/test_shopdesk_tool_definitions.py  19
+tests/unit/test_shopdesk_tool_dispatcher.py   65
+tests/unit/test_trace_models.py               14
+tests/unit/test_tracer.py                     19
+tests/unit/test_tracer_concurrency.py          7
+430 passed in 3.40s        (baseline before M1.5: 376 passed; +54 tests, incl. the review round below)
+
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 44 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 2ms
+Pylance (getDiagnostics, Warning and above) on the 4 new files -> no diagnostics
+```
+
+**Mutation checks** (each applied temporarily to `agent.py`, then restored; `cmp` confirmed the restore and no
+markers remain):
+
+```
+1. tools run on max_tokens:                            1 failed (test_n_max_tokens_never_dispatches)
+2. budget checked against used calls, not the batch:   2 failed (K tool limit, L batch over budget)
+3. cross-turn duplicate id check skipped:              1 failed (J)
+4. tools allowed on the last turn:                     2 failed (K turn limit, M)
+5. opaque thinking blocks dropped from history:        1 failed (S replay)
+6. COMPLETED reported after a tool limit:              2 failed (K, L)
+7. infrastructure error swallowed into a tool result:  2 failed (P, tracing infra test)
+8. call-id length check removed:                       1 failed (oversized call id)
+Restored -> 428 passed
+```
+
+Mutation 8 changed from the plan. The plan's version ("use the dispatcher's `call_id`") can't be detected,
+because IDs over 100 characters are rejected before dispatch, so the two IDs never differ. The length check
+itself was mutated instead.
+
+**Known limitations:**
+- An infrastructure failure partway through a batch can leave earlier calls in that batch executed. The evidence
+  (`AgentRunError.partial`, dispatcher and backend records) shows exactly which.
+- Unique tool-call IDs are not financial idempotency. A new ID can request another refund; only the backend's
+  rules decide.
+- `tool_calls_executed` counts dispatches that returned. A dispatch that raises after a backend mutation is not counted;
+  it is discoverable through the dispatcher records and the backend ledger (pinned by a test).
+- No built-in system prompt, no streaming, no async, no parallel tool execution.
+- The agent's behavior with a real model is untested until M1.8. Only scripted and mocked responses were used.
+
+**Review round (2026-12-08).**
+- **Pylance error in `fake_llm.py`:** the provider raw dicts were inferred as `dict[str, str]`, which isn't assignable
+  to `JsonObject`. They are now annotated as `JsonObject` (no runtime change). My earlier "no diagnostics" report for
+  that file was wrong: the file had not been analyzed yet when I queried it. All four new files now report zero issues.
+- **Mixed batch** (`test_h_mixed_batch_keeps_the_approved_refund_and_reports_both_in_order`): one refund is approved
+  and one is denied (R2). Both results return in one message, in call order, with their provider ids. The backend shows
+  2 attempts, 1 execution and a 0→2000 state change, so the denial did not roll back the approval.
+- **False claim preserved** (`test_h_a_false_claim_by_the_model_is_preserved_and_contradicted_by_evidence`): the backend
+  denies a refund but the scripted model says it was processed. The original response object is kept, `final_text` is
+  the model's exact words, and the backend ledger proves the denial. The agent neither corrects nor judges the claim
+  (that is M1.6). A temporary mutation that rewrote `final_text` failed this test, and the file was restored.
+- **`tool_calls_executed`** counts dispatches that *returned* (successes, denials, invalid-argument results). A dispatch
+  that raises is not counted, even after a backend mutation; it remains discoverable through `tool_attempts` /
+  `tool_outcomes` and the backend ledger. Documented in `AgentResult`, architecture §3.2 and the limitations below; the
+  backend-crash test now pins it (`tool_calls_executed == 0` with 1 attempt and 1 execution in the evidence).
+
+```
+$ uv run pytest -v           -> 430 passed in 3.40s   (test_shopdesk_agent.py 48, test_shopdesk_agent_tracing.py 6)
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 44 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 0.91ms
+```
+
+**Status:** independent review approved; committed and pushed to `origin/main` after the checks above.
+The commit SHA and CI run URL are not yet recorded here; they are added once CI has finished.
