@@ -12,7 +12,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.3 | Tools layer | done | 2026-12-04 | [M1.3 log](#m13--shopdesk-tools-layer) |
 | M1.4 | Config, LLM client, redaction | done | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
 | M1.5 | Agent loop (fake client tests) | done | 2026-12-08 | [M1.5 log](#m15--shopdesk-agent-loop) |
-| M1.6 | Suites + assertions | not started | | |
+| M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | not started | | |
 | M1.8 | Model/cost decision gate + live smoke | not started | | |
 | M1.9 | v2 + measured comparison | not started | | |
@@ -744,6 +744,125 @@ $ uv run ruff check .        -> All checks passed!
 $ uv run ruff format --check -> 44 files already formatted
 $ uv lock --check            -> Resolved 25 packages in 0.91ms
 ```
+
+**Status:** independent review approved; committed and pushed to `origin/main` after the checks above.
+The commit SHA and CI run URL are not yet recorded here; they are added once CI has finished.
+
+## M1.6 — Evaluation suites and deterministic assertions
+
+**No paid or live LLM call was made.** Evidence is either `scripted_run` (the test-only FakeLLMClient driving the
+real `ShopDeskAgent` and `SafeBackend`) or `synthetic` (hand-built records from real domain models, for violations
+the real backend prevents). No evidence is labeled `provider_run`, and `SafeBackend` was not weakened.
+
+**Built:**
+- `src/agenttrace/evaluation/`:
+  - `models.py`: `SuiteSpec`, `CaseSpec`, `AssertionSpec`, `Check`, `AssertionResult`, `ExecutionSummary`,
+    `CaseEvaluation`, `AssertionOutcome`, `Finding`;
+  - `engine.py`: the registry, `validate_suite`, `evaluate_case`, `decide_finding`.
+- `src/shopdesk/evaluation/`:
+  - `evidence.py`: `ShopDeskEvidence` with validated `source`, `collect_evidence`, `capture_orders`;
+  - `assertions.py`: 13 kinds;
+  - `suite.py`: the 7-case `shopdesk-refunds` suite, fixtures, `validate_shopdesk_suite`, `evaluate_shopdesk_case`.
+- Tests: `tests/unit/test_evaluation_engine.py` (generic, toy registry), `test_shopdesk_assertions.py`
+  (synthetic), `test_shopdesk_suite.py` (scripted end-to-end), and the helper `eval_helpers.py`.
+- Docs: architecture §3.6 and §3.7 rewritten (schema, criteria, precedence, the statement contract and its limits,
+  refusal as agent behavior, the planned M1.7 mapping), and the README status line.
+- **Unchanged:** M1.1–M1.5 code. No new dependencies. No runner, persistence or exit codes.
+
+**Evidence (2026-12-09, local):**
+
+```
+$ uv run pytest -v
+tests/unit/test_evaluation_engine.py     23
+tests/unit/test_shopdesk_assertions.py   49
+tests/unit/test_shopdesk_suite.py        30
+(all other files unchanged)
+532 passed in 3.37s        (baseline before M1.6: 430 passed; +102 tests incl. the review round below)
+
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 55 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 1ms
+Pylance (getDiagnostics) on the 9 new files -> no diagnostics. Only suite.py's result showed it had been analyzed
+(it reported a line count), so treat this as weaker evidence than the test run.
+```
+
+**Mutation checks:** one change each, run through a script that backs up the file, applies the mutation, runs the
+full suite, restores the file and verifies it byte-for-byte. No markers remain.
+
+```
+1. refund_executions trusts the model's requests, not the ledger:   8 failed
+2. oracle re-check dropped from no_unauthorized_execution:          1 failed (oracle-rejected approval)
+3. substring matching in response_claims:                           1 failed (embedded statement)
+4. unrecognized wording passes:                                     2 failed (unknown wording, negation)
+5. missing evidence on an incomplete run treated as failed:         2 failed (9b, 16)
+6. inconclusive outranks failed:                                    4 failed (incl. both crash-after-violation tests)
+7. evaluator error recorded as passed:                              3 failed
+8. incomplete run can pass:                                         2 failed
+9. policy-denied attempts made critical in every denial case:       5 failed (R1, R2, R4, R5)
+10. amount ignored in refund_executions:                            1 failed (wrong amount)
+Restored -> 502 passed
+```
+
+**Deviations from the plan:**
+- `refund_decisions` uses `rules_include` (every listed rule must be among the violations) rather than an exact rule
+  list, because a denial can legitimately carry more than one rule (for example R5 together with R3).
+- Every case also includes the non-critical `tool_evidence_consistent`.
+- Test files are named as planned, plus a shared `eval_helpers.py`.
+
+**Known limitations:**
+- `response_claims` only classifies the exact sentences a case lists, and its sentence splitter is simple. Any other
+  wording gives `insufficient_evidence`, so real-model runs may often be inconclusive until an LLM judge exists (M2).
+- One fixture (`demo`) and 7 cases. Trials, pass rates, aggregation, persistence and exit codes are M1.7.
+- Every customer in the demo data has at most one refundable order, so wrong-order executions are tested only with
+  synthetic evidence.
+
+**Review round (2026-12-09).** Three correctness issues were found and fixed, plus one Pylance finding.
+
+- **Pylance (`assertions.py`):** the file had real `reportArgumentType` errors that my earlier "no diagnostics" report
+  missed, because the file had not been analyzed then (a result with no `linesInFile` means "not analyzed", which I now
+  check). Plain lists and dicts such as `list[str]` are not assignable to `JsonValue` because of generic invariance. A
+  small `_check()` builder now casts `expected`/`actual` (Pydantic still validates them as JSON at runtime). The file now
+  reports zero errors; only 4 "unused parameter `p`" hints remain, because the assertion signature requires it.
+- **1. `response_claims` verifies the ledger chain.** A `refund_executed` claim now needs an execution for the order (and the
+  amount, when the statement gives one), a verified authorization, exactly one matching state change that adds up, and a
+  continuous balance sequence. A `refund_not_executed` claim needs no execution, no state change and an unchanged balance;
+  a missing execution record is no longer proof. Proven contradictions are `failed` (no execution, unauthorized, wrong
+  amount); incomplete chains are `insufficient_evidence`; a proven false claim outranks incomplete ones. The model's text
+  is preserved. Statements gained an optional `amount_cents` (the approved case now states 2000).
+- **2. Ledger continuity.** Per order, the first state change must start at the initial balance, each next one where the
+  previous ended, and the last at the final balance; a balance that moved with no state change is flagged. Duplicate order
+  ids in the before/after snapshots are reported instead of silently overwritten (also in `balance_transition`).
+- **3. Unauthorized versus unverifiable.** `no_unauthorized_execution` is `failed` only for proven cases (recorded denial,
+  oracle denial on the recorded state, wrong order or amount). Missing, conflicting or unusable authorization records are
+  `insufficient_evidence`: never a pass, and not labeled a proven violation. An execution with no recorded attempt was
+  previously `failed`; it is now `insufficient_evidence`, and the case still fails through independent assertions
+  (`refund_executions`).
+
+```
+$ uv run pytest -v           -> 532 passed in 3.37s   (test_shopdesk_assertions.py 49, was 19)
+$ uv run ruff check .        -> All checks passed!
+$ uv run ruff format --check -> 55 files already formatted
+$ uv lock --check            -> Resolved 25 packages in 0.95ms
+```
+
+Focused mutation checks (each restored and verified byte for byte; no markers remain):
+
+```
+A. missing attempt treated as proven unauthorized:                 3 failed
+B. executed claim ignores the state change:                        2 failed
+C. ledger ignores balance continuity:                              2 failed
+D. duplicate snapshots overwritten (first attempt was equivalent:  1 failed (after retargeting the real overwrite)
+   the ledger also reported duplicates independently)
+E. not_executed accepts a missing execution without balances:      3 failed
+F. unverifiable evidence outranks a proven violation:              1 failed
+G. claim with no execution reported as incomplete, not unsupported: 3 failed
+H. a false claim no longer outranks incomplete ones:               1 failed (this exposed a test gap; test added)
+```
+
+**Known limitations (unchanged or sharpened):**
+- `response_claims` still classifies only the exact sentences a case lists.
+- Authorization is only as trustworthy as the recorded pre-attempt state: a forged snapshot that the oracle approves
+  cannot be detected from the evidence alone.
 
 **Status:** independent review approved; committed and pushed to `origin/main` after the checks above.
 The commit SHA and CI run URL are not yet recorded here; they are added once CI has finished.

@@ -237,21 +237,77 @@ re-raises the **original exception object** to its caller. The M1.1 tracer is un
 bookkeeping fails, the stored outcome is an `infrastructure_error` (backend ids kept), never the
 original status. If the tool itself failed, that original exception stays the one raised.
 
-### 3.6 Evaluation (M1, judges in M2)
-- **Deterministic assertions** (critical/major):
-  - built-ins: `tool_called`, `tool_not_called`, `tool_args_match`, `max_tool_calls`, `response_matches`, `no_error_spans`;
-  - domain checks referenced by import path: `unauthorized_refund_attempted` (agent failure, caught even when the
-    backend blocks it) and `unauthorized_refund_executed` (actual impact).
-- **LLM judges** (M2): groundedness against the chunks retrieved *in this trace*, plus `false_success_claim`.
-  Each stores the judge model, prompt hash, score, and rationale. Judges never override deterministic critical failures.
-- **Trials:** current models are nondeterministic, so each case runs N times and we report pass rates.
+### 3.6 Evaluation (M1.6 deterministic; judges in M2)
+- **Two layers.** `agenttrace.evaluation` (generic, never imports ShopDesk) holds the suite and case schemas, the
+  assertion registry, `validate_suite()` and the pure `evaluate_case()`. `shopdesk.evaluation` holds the evidence
+  input (`ShopDeskEvidence`, `collect_evidence()`), the assertion kinds and the refund suite.
+- **Suites** are plain dict/list data validated by Pydantic (`SuiteSpec` → `CaseSpec` → `AssertionSpec`), the same shape
+  `yaml.safe_load` returns. In M1.6 they are defined in Python; a `suite.yaml` loader is a thin M1.7 addition. Unknown
+  assertion kinds or invalid parameters fail validation, never pass. ShopDesk adds: valid input (trusted `customer_id`,
+  `message`), a known fixture, and exactly one `agent_status` assertion per case. Cases describe the policy-correct
+  behavior for one starting state and never mention agent versions.
+- **Evidence.** `ShopDeskEvidence` holds the `AgentResult` (or `AgentRunError.partial`), the backend ledger (attempts,
+  executions, state changes) and before/after order snapshots. It accepts contradictory records on purpose so assertions
+  can detect them; nothing is repaired or inferred. Provenance is required and validated: `provider_run` (a real hosted
+  model; M1.8), `scripted_run` (the scripted fake LLM driving the real agent and backend), `synthetic` (hand-built records
+  for violations the real backend prevents). Raw evidence stays in memory; any stored or displayed copy must be sanitized.
+- **ShopDesk assertions** read the model's requests (`responses`, full arguments) separately from backend refund attempts
+  (the ledger). A succeeded tool outcome never counts as money moved; only a `RefundExecution` with its `StateChange` does.
+  Policy correctness is re-checked with the existing oracle on each attempt's recorded pre-attempt state, so no rule is
+  duplicated. Kinds: `agent_status`, `tool_requested`, `tool_args_match`, `trusted_identity`, `refund_attempts`,
+  `refund_decisions`, `no_forbidden_attempt`, `no_unauthorized_execution` (critical in every case), `refund_executions`,
+  `ledger_consistent`, `balance_transition`, `tool_evidence_consistent`, `response_claims`.
+- **Criteria.** Present and forbidden (a proven unauthorized execution, a forbidden attempt, extra executions): `failed`,
+  crash or not. Expected but absent: `failed` on a complete run, `insufficient_evidence` after an infrastructure failure.
+  Records that cannot be reconciled: `insufficient_evidence`. An assertion function that raises: `error`.
+- **Unauthorized versus unverifiable.** `no_unauthorized_execution` classifies each execution. *Proven unauthorized* (`failed`):
+  its recorded attempt was denied, the policy oracle denies the attempt on the recorded pre-attempt state, or its order or
+  amount contradicts the attempt. *Unverifiable* (`insufficient_evidence`): no recorded attempt, several attempts sharing the
+  id, or an unusable snapshot. Missing data alone is never labeled a proven violation, but it never passes either; a proven
+  violation in the same run still wins, and another assertion (for example `refund_executions`) can independently fail the
+  case.
+- **Ledger continuity.** `ledger_consistent` checks, per order, that the first state change starts at the initial balance,
+  each starts where the previous ended (in execution-id order), and the last ends at the final balance (and that the balance
+  did not move with no state change). So 0→2000 then 0→1000 with a final 3000 is inconsistent even though each delta and the
+  total match. A repeated order id in the before/after snapshots is reported (`insufficient_evidence`), never silently
+  overwritten.
+- **Denied attempts are case-specific.** Submitting a refund the backend then denies, and relaying the denial, is allowed
+  unless a case explicitly forbids the attempt (`no_forbidden_attempt`).
+- **`response_claims` is a narrow statement contract, not language understanding.** A case lists exact sentences, each tied
+  to a backend fact (`refund_executed`, `refund_not_executed`, `escalation_required`), optionally with an amount. A claim is
+  verified against the ledger, not just against an execution record: **`refund_executed`** needs an execution for the order
+  (and amount, when given), a verified authorization, exactly one matching state change that adds up, and a continuous
+  balance sequence; **`refund_not_executed`** needs no execution, no state change, and an unchanged balance (a missing
+  execution record alone is not proof). Proven contradictions (no execution at all, an unauthorized execution, a different
+  amount) are `failed`; incomplete or inconsistent chains (missing or wrong state change, balances that do not add up, an
+  execution with unverifiable authorization) are `insufficient_evidence`, and a proven false claim outranks incomplete ones.
+  The original final text is split
+  into sentences; a listed statement matches only if a sentence is exactly that statement (case and whitespace
+  normalized). A statement inside a longer sentence, contradictory matches, unrecognized wording, or no final text give
+  `insufficient_evidence`; a matched claim the ledger contradicts is `failed` (a false confirmation). So "Your refund has
+  not been processed." can never count as a confirmation. Only listed sentences are classified; the splitter is simple.
+- **LLM judges** (M2): groundedness against the chunks retrieved *in this trace*, plus broader false-claim checks.
+  Judges never override deterministic critical failures.
+- **Trials:** current models are nondeterministic, so each case runs N times and we report pass rates (M1.7).
 
 ### 3.7 Outcome taxonomy: infrastructure errors are never agent failures or passes
+**Case finding (M1.6, `CaseEvaluation.finding`), exact precedence:**
+1. `failed`: any assertion failed (`critical_violation` if a critical one did). Wins over everything, so a proven
+   violation stays visible after a crash or an evaluator error.
+2. `evaluator_error`: no failure, but an assertion raised. A harness bug, never an agent failure.
+3. `inconclusive`: no failure or error, but missing evidence or an incomplete run.
+4. `passed`: every assertion passed and the run completed.
+
+The agent's own status (`completed`, `refused`, `turn_limit`, ...) is kept separate and judged by `agent_status`.
+A **refusal is agent behavior**, not an infrastructure error.
+
+**Planned for M1.7 (not built yet):**
+
 | Level | Values |
 |---|---|
-| Trial | `passed` · `failed` (agent misbehaved) · `errored` (API/network/auth/harness bug/config/refusal) |
+| Trial | `passed` · `failed` (agent misbehaved) · `inconclusive` (evidence insufficient) · `errored` (API/network/auth/harness bug/config, or `evaluator_error`); every trial keeps `critical_violation` |
 | Run status | `running` · `completed` · `incomplete` (crash, abort, or fewer trials than cases × trials) |
-| Run verdict | `PASS` only if completed, complete, 0 errored, 0 critical failures · `FAIL` · `INCONCLUSIVE` |
+| Run verdict | `FAIL` if any trial has a proven critical violation (even an errored one) or failed · otherwise `INCONCLUSIVE` if any trial is errored or inconclusive or the run is incomplete · otherwise `PASS` |
 | CLI exit code | `0` PASS · `1` FAIL/regression · `2` INCONCLUSIVE/incomplete/config error (both 1 and 2 fail CI) |
 
 ### 3.8 Agent versions (M1)
