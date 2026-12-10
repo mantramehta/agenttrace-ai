@@ -6,7 +6,8 @@ deterministic checks on backend state, and LLM judges. Design: docs/architecture
 ## Integrity
 - Never fabricate traces, metrics, scores, or test results. LLM spans come only from real API responses.
 - Never hardcode outcomes; the evaluator must not know which version is "expected" to fail.
-- Scripted/fake LLM clients are test-only; their output never reaches runs/ or the database.
+- Scripted LLM clients are for offline tests and harness self-checks only; their results are always labeled
+  `scripted_run`, never written under runs/ or to the database, never presented as model results, and never call a provider.
 - Deterministic checks decide critical failures; LLM judges never override them.
 - `failed` = agent misbehaved; `errored` = infra/harness. Errored or incomplete runs are INCONCLUSIVE and must exit non-zero.
 

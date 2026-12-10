@@ -5,7 +5,8 @@ description = "Regression testing and observability for AI agents, built on real
 readme = "README.md"
 requires-python = ">=3.12"
 # Runtime dependencies are added only when a milestone needs them.
-# pydantic: trace/span models (M1.1). anthropic: the single LLM adapter (M1.4). Planned: pyyaml (M1.6).
+# pydantic: trace/span models (M1.1). anthropic: the single LLM adapter (M1.4).
+# Planned: pyyaml, when versions/suites are authored as files (M1.8); M1.7 suites stay in Python.
 dependencies = [
     "anthropic>=2.17,<3",
     "pydantic>=2.10",

@@ -13,7 +13,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.4 | Config, LLM client, redaction | done | 2026-12-07 | [M1.4 log](#m14--configuration-llm-client-and-redaction) |
 | M1.5 | Agent loop (fake client tests) | done | 2026-12-08 | [M1.5 log](#m15--shopdesk-agent-loop) |
 | M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
-| M1.7 | Runner, outcomes, atomic storage, exit codes | not started | | |
+| M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
 | M1.8 | Model/cost decision gate + live smoke | not started | | |
 | M1.9 | v2 + measured comparison | not started | | |
 | M2 | RAG + groundedness judge | not started | | |
@@ -866,3 +866,109 @@ H. a false claim no longer outranks incomplete ones:               1 failed (thi
 
 **Status:** independent review approved; committed and pushed to `origin/main` after the checks above.
 The commit SHA and CI run URL are not yet recorded here; they are added once CI has finished.
+
+## M1.7 — Evaluation runner, atomic storage and exit codes
+
+**No paid or live LLM call was made.** Every run is a scripted offline self-check: `ScriptedLLMClient` drives the real
+`ShopDeskAgent` and `SafeBackend`, and results are labeled `scripted_run`. They check the harness, not any model.
+
+**Built:**
+- `src/agenttrace/runner/` (generic; never imports `shopdesk`):
+  - `models.py`: `TrialAttempt`, `TrialResult`, `RunResult` (schema v1), and the pure functions `trial_outcome`,
+    `aggregate` and `exit_code`. Validators recompute every derived field.
+  - `runner.py`: `run_suite` (one injected `TrialExecutor` callable), `select_cases`, `summarize_trace`,
+    `new_run_id`.
+  - `storage.py`: `atomic_write_text`, `write_run_result`, `read_run_result`, and the `runs/` policy.
+- `src/shopdesk/evaluation/`:
+  - `scripted.py`: `ScriptedLLMClient` and 7 small reference scripts (no verdicts in them);
+  - `runner.py`: the per-trial lifecycle, with stage-scoped error capture and trace checks;
+  - `cli.py`: `python -m shopdesk.evaluation.cli`.
+- Docs:
+  - CLAUDE.md line 9 (the approved scripted-client wording);
+  - architecture §3.7 (runner rules) and §3.9 (persistence);
+  - README status and usage;
+  - the pyproject comment (YAML deferred to M1.8).
+- **Unchanged:** all M1.1–M1.6 source and tests. No new dependencies.
+
+**Evidence (2026-12-10, local):**
+
+```
+$ uv run pytest -q
+664 passed in 4.78s          (baseline 532; +132)
+  tests/unit/test_runner_models.py    64
+  tests/unit/test_runner_storage.py   21
+  tests/unit/test_shopdesk_runner.py  28
+  tests/unit/test_shopdesk_cli.py     19
+$ uv run pytest -v tests/unit/test_boundaries.py -> 3 passed (scans src/agenttrace recursively, incl. runner/)
+$ uv run ruff check .         -> All checks passed!
+$ uv run ruff format --check . -> 66 files already formatted
+$ uv lock --check             -> Resolved 25 packages in 1ms
+Pylance (getDiagnostics), all 11 new files confirmed analyzed (each reported linesInFile): 0 errors, 0 warnings.
+Only "is not accessed" hints on parameters that callable signatures require (e.g. request, trial_index, *args).
+```
+
+```
+$ uv run python -m shopdesk.evaluation.cli --output-dir <scratch dir>
+SCRIPTED OFFLINE SELF-CHECK: no model was called; not evidence of model reliability.
+run run-20261210t050309z-e2471bc6 | suite shopdesk-refunds | source scripted_run
+case                     trial  outcome       critical  detail
+refund-approved          0      passed        -         -
+... (7 cases, all passed)
+trials 7/7 | passed 7 | failed 0 | inconclusive 0 | errored 0 | critical 0
+evaluation: status completed | verdict PASS
+storage: saved to <scratch dir>\scripted_run-shopdesk-refunds-run-20261210t050309z-e2471bc6.json
+exit 0 (verdict PASS)
+read_run_result(...) -> PASS completed 7 scripted_run 1
+$ ... --trials 0                 -> "argument --trials: must be between 1 and 20", exit 2
+$ ... --output-dir <tmp>/runs    -> "configuration error: scripted_run results may not be written under a 'runs'
+                                     directory", exit 2
+```
+
+Exit codes 1 and 2 (false confirmation, crash), a storage failure (exit 2 with the verdict still shown), and the
+`ANTHROPIC_API_KEY` canary test (network and `AnthropicSettings.from_env` patched to raise) are covered by
+`test_shopdesk_cli.py`.
+
+**Mutation checks:** a script backed up each file, applied one change, ran the relevant test files, restored the
+file and verified it with `filecmp` (all restored identical).
+
+```
+M1  errored trials lose critical_violation            CAUGHT  5 failed (incl. test_14 crash survival)
+M2  drop only R2's incomplete guard                   SURVIVED (equivalent: R3 independently requires
+                                                               recorded == planned before PASS)
+M2b drop both incomplete guards (R2 and R3)           CAUGHT  4 failed (5 of 7, 0 recorded, test_19, test_21)
+M3  write without sanitize                            CAUGHT  5 failed
+M4  no temp-file cleanup                              CAUGHT  4 failed
+M5  reuse one backend per case across trials          CAUGHT  7 failed
+M6  evaluator errors not treated as errored           CAUGHT  5 failed
+M7  storage failure returns the verdict's exit code   CAUGHT  2 failed (test_28 PASS and FAIL)
+M8  source cross-check removed                        CAUGHT  2 failed
+M9  verdict recompute validator removed               CAUGHT  2 failed
+M10 inconclusive outranks FAIL                        CAUGHT  1 failed (failed + errored + inconclusive)
+M11 operational errors ignored in trial_outcome       CAUGHT  8 failed
+M12 truncation-marker check skipped                   CAUGHT  1 failed (test_35)
+M13 duplicate trial pairs allowed                     CAUGHT  2 failed
+```
+
+**Deviations from the plan:**
+- **Run IDs are `run-<UTC yyyymmddThhmmssZ, lowercase>-<8 hex>`, not `run-<32 hex>`.** A 32-hex ID can contain 13
+  or more digits at its edges, which redaction's card-number pattern could rewrite. That would make the sanitized
+  copy invalid and refuse a legitimate write. The new format can never contain such a digit run (tested).
+- **T2 also covers `error_ids`.** A failure plus an evaluator error is reported by M1.6 as finding `failed`, so T2
+  checks `error_ids` directly. Without that, the trial would be `failed` and hide the evaluator bug (the tests
+  caught this during implementation).
+- **The setup-time trace leak uses stage `setup`** with code `trace_leaked_before`. A leak detected after the trial
+  is stage `trace`.
+
+**Known limitations:**
+- Scripted trials are deterministic replays: repeating them adds no statistical evidence about any model.
+- If something other than `AgentRunError` escapes `agent.run` before an outcome exists (argument validation, a
+  tracer failure on entry), there is no `AgentResult` to evaluate. The trial is `errored` with no evaluation, and
+  nothing is fabricated.
+- One write at the end of the run. There are no per-trial checkpoints and no `running` status yet (M1.8).
+- Only a `TraceSummary` is stored per trial, not the sanitized full trace (M1.8, for provider runs).
+- Atomic publication only. The rename surviving a power loss is not guaranteed (no directory `fsync` on Windows).
+- The `runs` guard blocks any path component named `runs` for scripted output, even an unrelated directory.
+- Two scripted clients exist (`tests/unit/fake_llm.py` and `ScriptedLLMClient`); the test double was left unchanged
+  so M1.5 and M1.6 stay stable.
+
+**Status:** implemented and verified locally; awaiting review. **Not committed or pushed.**

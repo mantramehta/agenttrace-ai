@@ -2,10 +2,11 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.6 (evaluation).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
+> **Status: M1.7 (evaluation runner).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
 > secure tools layer, a single Anthropic client, a redaction boundary, a hand-written ShopDesk agent loop,
-> and a deterministic evaluation engine with a refund suite exist. All are tested offline with scripted,
-> mocked and synthetic evidence; no paid LLM call has been made. The runner and the features below are planned.
+> a deterministic evaluation engine with a refund suite, and an offline runner (trials, verdicts, exit codes,
+> redacted atomic JSON results) exist. All are tested offline with scripted, mocked and synthetic evidence;
+> no paid LLM call has been made. Live model runs and the features below are planned.
 > Progress and verification evidence: [docs/progress.md](docs/progress.md).
 
 ## The problem
@@ -43,6 +44,18 @@ uv run pytest                # offline unit tests
 uv run ruff check .          # lint
 uv run ruff format --check . # formatting
 ```
+
+Offline harness self-check (scripted responses drive the real agent and backend; **no model is called**,
+and an `ANTHROPIC_API_KEY` in the environment changes nothing):
+
+```bash
+uv run python -m shopdesk.evaluation.cli                       # all 7 cases, 1 trial, nothing written
+uv run python -m shopdesk.evaluation.cli --case refund-approved --trials 3
+uv run python -m shopdesk.evaluation.cli --output-dir <dir>    # redacted JSON; never allowed under runs/
+```
+
+Exit codes: `0` PASS, `1` FAIL, `2` INCONCLUSIVE, invalid configuration, or a requested result that could not
+be saved. Scripted results are labeled `scripted_run` and say nothing about any model's reliability.
 
 Copy `.env.example` to `.env` for later milestones that need API keys. Never commit `.env`.
 

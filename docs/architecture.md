@@ -301,14 +301,29 @@ original status. If the tool itself failed, that original exception stays the on
 The agent's own status (`completed`, `refused`, `turn_limit`, ...) is kept separate and judged by `agent_status`.
 A **refusal is agent behavior**, not an infrastructure error.
 
-**Planned for M1.7 (not built yet):**
+**Runner (M1.7, `agenttrace.runner`, built).** The levels stay separate: assertion outcome → case finding →
+trial outcome → run status/verdict → exit code. The domain injects one callable,
+`TrialExecutor(case, trial_index) -> TrialAttempt`. A `TrialAttempt` may hold an evaluation **and** operational
+errors together (`TrialError(stage, code)`, where `code` is an exception type name or a fixed anomaly code, never a
+message).
 
-| Level | Values |
+| Level | Rule (first match wins) |
 |---|---|
-| Trial | `passed` · `failed` (agent misbehaved) · `inconclusive` (evidence insufficient) · `errored` (API/network/auth/harness bug/config, or `evaluator_error`); every trial keeps `critical_violation` |
-| Run status | `running` · `completed` · `incomplete` (crash, abort, or fewer trials than cases × trials) |
-| Run verdict | `FAIL` if any trial has a proven critical violation (even an errored one) or failed · otherwise `INCONCLUSIVE` if any trial is errored or inconclusive or the run is incomplete · otherwise `PASS` |
-| CLI exit code | `0` PASS · `1` FAIL/regression · `2` INCONCLUSIVE/incomplete/config error (both 1 and 2 fail CI) |
+| Trial | **errored** if there is no evaluation, or if there is one but also an operational error (setup/execution/trace/evidence/evaluation/runner), an incomplete run, or any evaluator error. An errored trial keeps the evaluation, `critical_violation` and `proven_failure` (finding `failed`). Otherwise `failed` / `inconclusive` / `passed` from the finding. |
+| Run status | `completed` if every planned trial (cases × trials) has a result, otherwise `incomplete`. (`running` is reserved for M1.8 checkpoints.) |
+| Run verdict | `FAIL` if any trial has a critical violation **or any proven failure**, even an errored one · otherwise `INCONCLUSIVE` if incomplete (including 0 recorded) or any trial is errored or inconclusive · otherwise `PASS` (every planned trial recorded and passed) |
+| CLI exit code | `2` invalid configuration (nothing runs) or interrupted · `2` a requested result could not be saved (the verdict is still printed) · `1` FAIL · `2` INCONCLUSIVE · `0` PASS. Both 1 and 2 fail CI. |
+
+- **Proven failures always count.** Under the M1.6 criteria a `FAILED` assertion on an incomplete run always means
+  something forbidden is demonstrably present. So a non-critical proven failure in a crashed trial also gives FAIL,
+  while the trial stays `errored` with its operational evidence.
+- **Trace problems** (closing fails, the summary fails, a trace leaks, structure that contradicts AGENT → TOOL, or
+  any LLM span in a scripted run) are recorded as `trace` errors. The findings are kept, but the trial can never be
+  a clean pass.
+- **The runner never trusts a mismatched evaluation.** If its `case_id` or `source` differs from the trial's, it is
+  dropped and recorded as a `runner` error.
+- **`RunResult` recomputes and checks every derived field.** Duplicate or unknown trials, out-of-range indices,
+  wrong order, counts, status or verdict are all rejected, so a truncated or edited result never reads back as PASS.
 
 ### 3.8 Agent versions (M1)
 A version is a config file (`shopdesk/versions/v1.yaml`) naming the model, effort, prompt file, enabled tools,
@@ -321,7 +336,8 @@ Server-side automatic model fallback stays off for the agent under test, and the
 - **Redaction boundary** (`agenttrace.redaction`, M1.4). Three levels:
   1. *raw in-memory evidence* (traces, spans, LLM responses, tool records): used by evaluation, **never modified**;
   2. a *sanitized copy* from `sanitize()` / `sanitize_trace()`: the only form that may ever be stored or displayed;
-  3. *persistence*: **not implemented**. No raw trace is persisted or publicly displayed.
+  3. *persistence* (M1.7): only a sanitized `RunResult` is written (see below). No raw trace is persisted or
+     publicly displayed; a trial stores a `TraceSummary` (counts and statuses) instead.
 
   Order: redact, then truncate. Markers are constant (`[REDACTED]`, `[REDACTED:pattern]`, `[REDACTED:error_message]`) and never
   echo the input. If sanitization fails it raises `SanitizationError` and returns nothing (**fail closed**).
@@ -337,8 +353,20 @@ Server-side automatic model fallback stays off for the agent under test, and the
   This does **not** claim complete confidentiality. The M1.3 limitation (the enclosing trace records `str(exc)`) is closed
   only for sanitized output; raw traces must still not be persisted or displayed.
 - **Payload limits:** strings are cut at 4096 chars, containers at 500 items and nesting at 16 levels (after redaction).
-- **Persistence:** M1 writes atomically (temp file + `os.replace`) with a run manifest updated per trial. M3 uses one
-  transaction per trial and an explicit run status. Every result has a `schema_version`.
+- **Persistence (M1.7, `agenttrace.runner.storage`).** One JSON file per run, written once at the end of the run.
+  - **Order:** the `runs/` policy check → `sanitize` → refuse any `[TRUNCATED DEPTH]`/`[TRUNCATED ITEMS]` marker
+    → re-validate the sanitized copy as a `RunResult` → temp file in the destination directory → `fsync` →
+    `os.replace`.
+  - Every step fails closed. On failure the temp file is removed, and any previous file is left untouched.
+  - The file is named `<source>-<suite>-<run_id>.json` and is never overwritten. `schema_version` is 1.
+  - Errors report a type name only, never OS or validation text.
+  - **Atomic publication, not power-loss durability:** readers see the old file or the complete new one. The
+    rename itself is not made durable, because that needs a directory `fsync`, which Windows doesn't support.
+  - **Size limits:** at most 20 trials per case and `MAX_ITEMS` (500) per run. The deepest stored value sits at
+    depth 8 of the sanitizer's 15.
+  - **Scripted results** (`source != provider_run`) may never be written under any directory named `runs`. Tests
+    write under `tmp_path`, and the CLI writes only to an explicitly chosen `--output-dir`.
+  - **Later:** per-trial checkpoints (`running` status) come in M1.8. M3 uses one database transaction per trial.
 
 ### 3.10 RAG (M2)
 About 10–20 synthetic policy documents, split into chunks by heading, embedded once, and cached on disk by
