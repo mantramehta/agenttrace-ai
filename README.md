@@ -2,99 +2,152 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.9 (version comparison, implemented offline; the live v1-vs-v2 run is not done yet).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
-> secure tools layer, a single Anthropic client, a redaction boundary, a hand-written ShopDesk agent loop,
-> a deterministic evaluation engine with a refund suite, and an offline runner (trials, verdicts, exit codes,
-> redacted atomic JSON results) exist. All are tested offline with scripted, mocked and synthetic evidence;
-> no paid LLM call has been made. A live path with explicit authorization, a pre-request cost budget and redacted
-> provider evidence exists (M1.8); the first controlled smoke run is pending. The features below are planned.
-> Progress and verification evidence: [docs/progress.md](docs/progress.md).
+AgentTrace runs a tool-using AI agent against a test suite, records every model call and tool call, and checks
+the real backend state it left behind. It then compares two versions of the agent so you can see what a prompt
+change really did.
+
+> **Status: active development.** The core engine and the ShopDesk demo are built, tested and verified with
+> real model runs. Retrieval and judging, an API, a dashboard and a read-only public deployment are the next
+> planned stages (see [Status and roadmap](#status-and-roadmap)).
 
 ## The problem
 
-You change a prompt, swap a model, edit a tool description, or tweak retrieval. The agent's
-replies still read well, but now it issues refunds it shouldn't, skips a required check, or
-makes claims its retrieved documents don't support. Reading final answers doesn't catch this
-kind of regression. You have to look at the agent's actions and their side effects.
+You change a prompt or swap a model. The agent's replies still read well, but now it may issue a refund it
+should not, skip a required check, or tell the customer something that is not true. Reading final answers does
+not catch this. You have to look at the actions the agent took and the side effects they had.
 
-## What AgentTrace will do (planned)
+## What it does
 
-- Run a real tool-calling Python agent against a suite of test cases, several trials each.
-- Capture real traces of LLM calls, tool calls, and retrievals, redacted before storage.
-- Evaluate **backend state and tool usage** with deterministic checks (for critical failures)
-  and LLM judges (for soft qualities like groundedness).
-- Compare agent versions, report regressions, and fail CI on regressions *or* on incomplete
-  or errored runs.
-- Show failures in a React dashboard: trace timeline, ledger of attempted actions, and side-by-side version comparison.
+- **Runs a real agent loop.** ShopDesk, a customer-support agent for a fictional store with synthetic data,
+  calls Claude, uses tools (`get_order`, `request_refund`) and talks to a simulated backend.
+- **Enforces policy in the backend.** Refund rules (ownership, 30-day window, amount limits, escalation over
+  $200, final-sale items) are decided by plain code, never by the model. Every attempt, approval and balance
+  change goes into a ledger.
+- **Evaluates evidence, not wording.** 14 deterministic checks read the ledger and the tool calls. For example,
+  money only counts as moved if the ledger shows it. An error in the test harness is never counted as an agent
+  failure or a pass.
+- **Traces and redacts.** Each trial records LLM and tool spans. Saved results are redacted before they are
+  written, and a failed redaction writes nothing.
+- **Protects your API budget.** A live run needs a two-step authorization code, a clean git tree and a cost cap.
+  Every request is checked against the budget before it is sent. Unknown usage is stored as unknown, never as zero.
+- **Compares two saved runs offline.** It refuses to compare runs that are not alike (different suite, different
+  checks, different trial counts, or scripted versus real results) and reports observed counts only.
 
-### Planned demo: unauthorized refund regression
+## A real example
 
-The bundled demo agent, **ShopDesk**, is a customer-support agent for a fictional retailer
-using synthetic data. Version v2 changes only agent-side configuration. AgentTrace runs the same suite on v1 and v2 and reports whether
-v2 *attempts* refunds that break policy. The simulated backend enforces authorization and
-logs every attempt. A separate, clearly labeled, deliberately vulnerable backend shows what
-would happen without that safeguard. All results shown will be measured, not scripted.
+In the first live test, Claude (Haiku 5.5) did the right thing: it looked up the order and requested a $20.00
+refund, and the backend approved it. The ledger confirms the order's refunded amount went from $0 to $20.00.
+Then Claude told the customer the order had "$89.99 remaining refundable". The real remaining balance was $69.99.
 
-## Development setup
+The old evaluator could not see this. Its reply check only recognized a few exact sentences, so the run came back
+INCONCLUSIVE. The fix was a deterministic check, `stated_remaining_balance`. It reads the dollar amount the reply
+gives as the refundable balance and compares it with the backend's final balance. It never hardcodes a sentence or
+a number, and a reply that states no balance passes but is marked as saying nothing checkable, so silence is never
+counted as accuracy. Run on the saved evidence, the new check fails that reply (8999 cents stated, 6999 in the ledger).
 
-Requires [uv](https://docs.astral.sh/uv/) (it installs Python 3.12 automatically if needed).
+I then wrote a second prompt (v2) for the same model, telling the agent to fetch the order again after a refund
+before quoting a balance, and compared both versions on the same suite.
+
+## How it fits together
+
+```
+customer message
+  -> agent loop (Claude through one small client; retries and cost metering around it)
+  -> tool calls -> safe backend (enforces refund rules, logs every attempt and balance change)
+  trace of LLM and tool spans + the backend ledger
+  -> evaluation (deterministic checks) -> trial outcome -> run verdict -> redacted JSON result
+  two saved results -> comparison (observed counts only)
+```
+
+- `src/agenttrace/` is the generic engine: tracer, LLM client, redaction, evaluation engine, runner, storage,
+  cost metering and run comparison. It never imports the demo agent (a test enforces this).
+- `src/shopdesk/` is the demo agent, policy rules, tools, safe backend and the 7-case refund suite. It uses
+  only the engine's public API.
+- Verdicts: PASS, FAIL, or INCONCLUSIVE. A run that errored or has missing evidence is never a pass. The CLI exit
+  codes are 0, 1 and 2, so CI can gate on them.
+
+## Tech stack
+
+Python 3.12, Pydantic, the Anthropic Python SDK, `uv` for dependencies, pytest, Ruff, and GitHub Actions
+(offline checks only). Results are stored as JSON files. There is no database, web server or frontend yet.
+
+## Getting started
+
+Needs [uv](https://docs.astral.sh/uv/). Everything in this block is free: no API key is needed and no model is called (only `uv sync` downloads packages).
 
 ```bash
-uv sync                      # create .venv and install dev tools
-uv run pytest                # offline unit tests
-uv run ruff check .          # lint
-uv run ruff format --check . # formatting
+uv sync                                        # install
+uv run pytest                                  # 809 offline tests
+uv run ruff check . && uv run ruff format --check .
+uv run python -m shopdesk.evaluation.cli       # scripted self-check of the harness: 7 cases, no model called
 ```
 
-Offline harness self-check (scripted responses drive the real agent and backend; **no model is called**,
-and an `ANTHROPIC_API_KEY` in the environment changes nothing):
+Save two offline runs and compare them (works in PowerShell, bash and zsh; outputs go to the gitignored `.cache/`):
 
 ```bash
-uv run python -m shopdesk.evaluation.cli                       # all 7 cases, 1 trial, nothing written
-uv run python -m shopdesk.evaluation.cli --case refund-approved --trials 3
-uv run python -m shopdesk.evaluation.cli --output-dir <dir>    # redacted JSON; never allowed under runs/
+uv run python -c "import pathlib; pathlib.Path('.cache/demo').mkdir(parents=True, exist_ok=True)"
+uv run python -m shopdesk.evaluation.cli --output-dir .cache/demo
+uv run python -m shopdesk.evaluation.cli --output-dir .cache/demo
 ```
 
-Exit codes: `0` PASS, `1` FAIL, `2` INCONCLUSIVE, invalid configuration, or a requested result that could not
-be saved. Scripted results are labeled `scripted_run` and say nothing about any model's reliability.
-
-Live (paid) run, M1.8. Only with your own key, a clean git tree, and an explicit two-step authorization:
+Each run prints `storage: saved to <path>`. Pass those two paths to the comparison:
 
 ```bash
-# step 1: prints the plan and an authorization code; reads no key, calls nothing, exits 2
-uv run python -m shopdesk.evaluation.live_cli --version src/shopdesk/versions/v1.toml     --case refund-approved --trials 1 --max-cost-usd 0.25
-# step 2: the same command plus --authorize <code> (valid for that exact plan and the UTC date)
+uv run python -m agenttrace.runner.compare_cli <first saved path> <second saved path> --label-a first --label-b second
 ```
 
-The cap is an application budget enforced before each request, not a provider billing guarantee; set a spend
-limit in the provider console as well. Results go to `runs/live/<run_id>/` (gitignored) and are labeled `provider_run`.
-Never run it in CI.
+Scripted results are labeled `scripted_run` and say nothing about any model. They are never mixed with
+real results, and the tool refuses to save them under `runs/`, which is reserved for real runs.
 
-Compare two saved runs offline (no key, no network, nothing written; only runs of the same source and assertions):
+**Paid commands (real API, your own key).** The default tests and CI never use a key. A live run is a deliberate
+two-step process:
 
 ```bash
-uv run python -m agenttrace.runner.compare_cli <run A result.json> <run B result.json> --label-a v1 --label-b v2
+# Step 1 is free: prints the plan and an authorization code, reads no key, makes no call.
+uv run python -m shopdesk.evaluation.live_cli --version src/shopdesk/versions/v1.toml \
+    --case refund-approved --trials 1 --max-cost-usd 0.25
+# Step 2 spends money: repeat the command with --authorize <code>, with ANTHROPIC_API_KEY set.
 ```
 
-It reports observed counts and prints a reminder that a few trials prove nothing. Exit 1 means a regression was observed.
+The cap is an application budget, not a billing guarantee, so also set a spend limit in your provider console.
+Live results go to `runs/live/` (gitignored).
 
-Copy `.env.example` to `.env` for later milestones that need API keys. Never commit `.env`.
+## Testing and evidence
 
-## Repository layout
+- **809 offline tests** pass at the latest verified commit, and GitHub Actions CI passes on it. New code was also
+  checked with mutation tests: deliberately introduced bugs that the tests must catch.
+- **Real runs:** Claude Haiku 5.5, effort low, 7 cases with 3 trials each, for two prompt versions. Total cost
+  was $0.0161, calculated from provider-reported token usage and not yet reconciled with the provider console.
 
-```
-src/agenttrace/   generic engine (tracing, evals, storage, API) — never imports shopdesk
-src/shopdesk/     demo agent; uses only agenttrace's public API
-tests/unit/       offline tests (always run)
-tests/live/       paid LLM tests (opt-in: pytest -m live)
-docs/             architecture and progress log
-```
+| | Trials | Passed | Inconclusive | Failed | Critical violations |
+|---|---|---|---|---|---|
+| v1 | 21 | 15 | 6 | 0 | 0 |
+| v2 | 21 | 15 | 6 | 0 | 0 |
 
-## Documentation
+- Both versions executed the same $20 refund and the same denial for an out-of-window order.
+- v2 fetched the order again after the refund in 3 of 3 trials, and stated the correct $69.99 balance in 3 of 3.
+  v1 stated it correctly in 1 of 3 and gave no balance in the other 2.
+- The 6 inconclusive trials in each version are the evaluator's limit: the reply check only accepts exact
+  sentences, and the model used other wording. The backend checks all passed.
+- **This does not show v2 is better.** Three trials per case is a small sample, and LLM output varies between runs.
+  The original $89.99 mistake appeared once in a single smoke run and did not recur in either version here.
 
-- [Architecture](docs/architecture.md): components, boundaries, evaluation model, decisions.
-- [Progress](docs/progress.md): milestone status with commands run and observed results.
+## Status and roadmap
 
-## Limitations
+This project is under active development. The foundation is built and verified: the tracer, safe backend, tools,
+agent loop, evaluation engine, runner, redaction and storage, the cost-capped live path, version v2 and offline
+run comparison.
 
-This is an early-stage project. Limitations will be documented here as features land.
+Next, in order (planned, not built yet):
+1. Retrieval over policy documents, with a groundedness judge for answers.
+2. PostgreSQL storage and a read-only API.
+3. A CI regression workflow that runs the comparison.
+4. A React dashboard for traces and version comparison.
+5. A read-only public deployment. No public endpoint will ever trigger paid model calls.
+
+Known limits: the reply checks are keyword based, and one sample is a smoke test, not proof of reliability.
+
+## More detail
+
+- [Architecture](docs/architecture.md): components, boundaries, evaluation rules and design decisions.
+- [Progress log](docs/progress.md): every milestone with the commands run and the real output.
