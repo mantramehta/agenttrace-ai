@@ -100,3 +100,57 @@ def test_the_other_cases_do_not_use_it() -> None:
         if any(a.kind == "stated_remaining_balance" for a in c.assertions)
     ]
     assert sorted(users) == ["order-status-read", "refund-approved"]
+
+
+# --- wordings seen in the live runs: "remains refundable" and "still refundable" ----------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The order has $89.99 total, and $69.99 remains refundable.",  # live v1, previously missed
+        "Your refund went through. $69.99 remain refundable on this order.",
+        "The order now has $69.99 remaining refundable.",  # live v2
+        "$69.99 is still refundable.",
+    ],
+)
+def test_supported_wordings_with_the_correct_balance_are_verified(text: str) -> None:
+    check = check_stated_remaining_balance(after_refund(text), PARAMS)
+    assert check.outcome is PASSED and check.actual == {"stated_cents": [6999]}  # not vacuous
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$89.99 remains refundable.",  # the original M1.8 mistake, in a new wording
+        "The full $89.99 is still refundable.",
+        "The $20.00 refund is approved and $59.99 remain refundable.",
+    ],
+)
+def test_supported_wordings_with_a_wrong_balance_fail(text: str) -> None:
+    check = check_stated_remaining_balance(after_refund(text), PARAMS)
+    assert check.outcome is FAILED and check.expected == {"remaining_cents": 6999}
+
+
+def test_the_status_read_sentence_is_verified_against_an_untouched_order() -> None:
+    ev = synthetic().model_copy(  # no refund: the ledger says $89.99 remains
+        update={
+            "agent": agent_result(final_text="The full $89.99 is still refundable. Not final-sale.")
+        }
+    )
+    check = check_stated_remaining_balance(ev, PARAMS)
+    assert check.outcome is PASSED and check.actual == {"stated_cents": [8999]}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your $20.00 refund remains pending review.",  # no "refundable": not a balance
+        "The $20.00 refund on order O-5001 has been approved.",
+        "You are still within the 30-day window for a $20.00 refund.",
+        "Order O-5001 was delivered on June 5, 2026.",
+    ],
+)
+def test_sentences_that_state_no_balance_stay_vacuous(text: str) -> None:
+    check = check_stated_remaining_balance(after_refund(text), PARAMS)
+    assert check.outcome is PASSED and check.actual == {"vacuous": True, "stated_cents": []}

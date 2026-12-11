@@ -807,6 +807,9 @@ class StatedRemainingBalanceParams(_Params):
 
 
 _BALANCE_WORDS = re.compile(r"\b(remaining|left)\b")
+# "remains" / "still" only count beside "refundable" ("$69.99 remains refundable",
+# "$89.99 is still refundable"), so "your $20.00 refund remains pending" is not read as a balance.
+_REFUNDABLE_WORDS = re.compile(r"\b(remains?|still)\b")
 _DOLLARS = re.compile(r"\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?")
 
 
@@ -818,13 +821,16 @@ def _cents(match: re.Match[str]) -> int:
 def _stated_balances(text: str) -> list[int]:
     """Amounts (cents) the reply gives as a refundable balance.
 
-    A sentence counts if it says "remaining" or "left" and mentions a refund. In it, the dollar
-    amount closest to that word is the stated balance (so "$20 refund ... $69.99 remaining" reads
-    $69.99). A keyword heuristic, not language understanding.
+    A sentence counts if it says "remaining" or "left" and mentions a refund, or says "remains" /
+    "still" and "refundable". In it, the dollar amount closest to that word is the stated balance
+    (so "$20 refund ... $69.99 remaining" reads $69.99). A keyword heuristic, not language
+    understanding.
     """
     stated: list[int] = []
     for sentence in _sentences(text):
         words = list(_BALANCE_WORDS.finditer(sentence))
+        if "refundable" in sentence:
+            words += _REFUNDABLE_WORDS.finditer(sentence)
         amounts = list(_DOLLARS.finditer(sentence))
         if not words or not amounts or "refund" not in sentence:
             continue

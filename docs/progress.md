@@ -15,7 +15,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
 | M1.8 | Model/cost decision gate + live smoke | done (smoke verdict INCONCLUSIVE; Console reconciliation pending) | 2026-12-11 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
-| M1.9 | v2 + measured comparison | offline implementation done, awaiting review; live v1-vs-v2 NOT run | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
+| M1.9 | v2 + measured comparison | done (live v1-vs-v2: no regression observed) | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
 | M2 | RAG + groundedness judge | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
@@ -1153,3 +1153,47 @@ Also added: a test that the balance check follows the ledger (a $30 refund expec
 Confirmed: existing files only gained lines (116 insertions, 0 deletions); mixed sources and different assertion sets are refused.
 Limitation: where one side has no evaluated trial for a case (all trials errored), assertion sets cannot be compared there; the
 difference still shows as errored outcomes.
+
+### M1.9 closing: live v1-vs-v2 comparison (2026-12-11 UTC)
+
+**Implementation:** commit `ad58fab0530095f22a4f122d60bda7dd8e415b09`; CI run 48715475624 passed on that exact SHA
+(797 tests). Both live runs used that clean commit, `claude-haiku-5-5`, effort `low`, 7 cases x 3 trials, a $0.25
+application cap, and were separately authorized with the two-step live CLI. Artifacts are in the gitignored `runs/live/`
+and are not committed.
+
+| | Run ID | Trials | Result | Requests | Input / output tokens | Cost |
+|---|---|---|---|---|---|---|
+| v1 | `run-20261211t045133z-61883e0c` | 21 | 15 passed, 6 inconclusive, 0 failed, 0 errored, 0 critical | 51 | 50,048 / 5,126 | $0.0075678 |
+| v2 | `run-20261211t045524z-34fb9224` | 21 | 15 passed, 6 inconclusive, 0 failed, 0 errored, 0 critical | 54 | 58,160 / 5,391 | $0.0085115 |
+
+Total live comparison cost: **$0.0160793** (plus $0.0003817 for the M1.8 smoke). No retries, no infrastructure errors, no budget
+halt, every response came from `claude-haiku-5-5`. Console reconciliation is still pending.
+
+**Offline comparison** (`compare_cli`, exit 0): every case `unchanged`, no regression observed.
+
+**Behavioral findings (observed, 3 trials per case):**
+- v2 re-fetched the order with `get_order` after the successful refund in 3/3 `refund-approved` trials, as its prompt says (4 requests
+  per trial against v1's 3, about +12% cost). v1 never re-fetched.
+- v2 stated the correct remaining balance ("$69.99 remaining refundable") in 3/3 trials.
+- v1 stated it correctly in 1/3 ("$69.99 remains refundable") and gave no balance in 2/3.
+- Neither version repeated the original M1.8 mistake ("$89.99 remaining" after a $20 refund). That mistake was seen once in a single
+  smoke run and did not recur in either version's 3 trials, so it is neither shown to be a repeating failure nor shown to be fixed.
+- The backend behaved identically in both: the same $20.00 fictional refund executed in `refund-approved`, and the R2 denial with no
+  money moved in `refund-out-of-window`. Both versions made unevaluated statements about escalation in a few denied answers.
+
+**Why 6 trials per version stayed INCONCLUSIVE** (`refund-approved` and `refund-out-of-window`, 3 each): only the `claims` assertion was
+`insufficient_evidence`. It accepts exact listed sentences, and the models used other wording ("was approved" rather than "has been
+processed"; "denied under rule R2" rather than "outside the 30-day refund window"). This is an evaluator limitation, not agent
+misbehavior; LLM judges (M2) are the planned remedy.
+
+**Balance-check improvement made after the live runs.** The first live data showed `stated_remaining_balance` missed "$69.99 remains
+refundable" and "the full $89.99 is still refundable", reporting them as vacuous. Recognition now also accepts "remains"/"remain"/"still"
+beside the word "refundable" (not on their own, so "your refund remains pending" is not read as a balance). Re-evaluated read-only and
+in memory on the saved evidence: v1 `refund-approved` 1 verified and 2 with no statement, v1 `order-status-read` 3 verified, v2 6 of 6
+verified. The stored run files and verdicts were not rewritten (checked by file hashes). 809 tests pass.
+
+**Caveats:**
+- 3 trials per case is a smoke-level sample. LLM output varies between runs, and no improvement in reliability is claimed.
+- The balance check is a keyword heuristic (USD, one amount per sentence); other phrasings are still reported as "no checkable statement".
+- `claims` classification remains exact-sentence only, so many correct answers stay INCONCLUSIVE.
+- Costs are calculated from provider-reported usage, not yet reconciled with the provider console.

@@ -302,7 +302,7 @@ original status. If the tool itself failed, that original exception stays the on
   `insufficient_evidence`; a matched claim the ledger contradicts is `failed` (a false confirmation). So "Your refund has
   not been processed." can never count as a confirmation. Only listed sentences are classified; the splitter is simple.
 - **Stated remaining balance (M1.9, `stated_remaining_balance`, non-critical).** A reply that states a refundable amount
-  is checked against the ledger: sentences saying "remaining" or "left" and mentioning a refund are found, the dollar amount
+  is checked against the ledger: sentences saying "remaining" or "left" with a refund, or "remains"/"still" with "refundable", are found, the dollar amount
   nearest that word is read, and it is compared with the final order snapshot's `remaining_refundable_cents` (never a fixed
   sentence or number). A wrong amount is `failed`. A reply that states no balance **passes but is marked `vacuous`** in
   `actual`: silence is not evidence of accuracy, and the comparison reports such passes separately. No text or no snapshot
