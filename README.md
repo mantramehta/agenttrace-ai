@@ -124,6 +124,25 @@ Live results go to `runs/live/` (gitignored).
 | v1 | 21 | 15 | 6 | 0 | 0 |
 | v2 | 21 | 15 | 6 | 0 | 0 |
 
+The offline comparison of those two saved runs (trimmed; it exits 0 and ends with a fixed reminder that a few
+trials are not proof):
+
+```
+COMPARISON of saved runs | source provider_run | suite shopdesk-refunds
+v1: run-20261211t045133z-61883e0c | verdict INCONCLUSIVE | trials 21 | passed 15 inconclusive 6 | critical 0 | cost $0.0075678
+v2: run-20261211t045524z-34fb9224 | verdict INCONCLUSIVE | trials 21 | passed 15 inconclusive 6 | critical 0 | cost $0.0085115
+refund-approved: unchanged
+  v1: inconclusive 3 | critical 0
+  v2: inconclusive 3 | critical 0
+  assertion stated-balance: v1 passed 3 [verified 0, no checkable statement 3] | v2 passed 3
+...
+regression observed: no
+```
+
+The `[verified 0 ...]` note comes from the result as it was saved. The balance check was widened after these runs
+to also read "remains refundable", and re-checking the same evidence in memory found 1 correct balance in v1's
+3 trials. The saved files were not changed.
+
 - Both versions executed the same $20 refund and the same denial for an out-of-window order.
 - v2 fetched the order again after the refund in 3 of 3 trials, and stated the correct $69.99 balance in 3 of 3.
   v1 stated it correctly in 1 of 3 and gave no balance in the other 2.
@@ -151,3 +170,7 @@ Known limits: the reply checks are keyword based, and one sample is a smoke test
 
 - [Architecture](docs/architecture.md): components, boundaries, evaluation rules and design decisions.
 - [Progress log](docs/progress.md): every milestone with the commands run and the real output.
+
+## License
+
+[MIT](LICENSE).

@@ -1,36 +1,109 @@
-# AgentTrace AI — Architecture
+# AgentTrace AI: Architecture
 
-Status: **design document**. Components are marked with the milestone that introduces them.
-At M0, only the repository skeleton exists. See [progress.md](progress.md) for what's built and verified.
+Status: **active development.** The evaluation foundation (milestone M1) is built, tested and verified with real
+model runs. Retrieval and judging, a database and API, a dashboard and a read-only deployment (M2 to M6) are planned.
+The detailed sections below are written for engineers: tags such as (M1.4) show which step built each part, and
+[progress.md](progress.md) holds the commands and real output behind every claim.
 
 ## 1. Purpose
 
-AgentTrace detects **behavioral regressions** in AI agents after changes to the model, prompt,
-tools, or retrieval. It evaluates **what the agent did** (tool calls, arguments, backend side
-effects) as well as what it said.
+**AgentTrace is a regression test tool for AI agents.**
+
+An AI agent does more than talk. It calls tools that change real systems: it issues refunds, edits orders, files
+tickets. When you change its prompt, its model, its tools or its documents, it can start doing the wrong thing
+while its replies still sound fine. Reading replies will not catch that. You have to check what the agent did.
+
+AgentTrace does this in four steps:
+
+1. **Run** the agent against a fixed test suite, several times per case, on a fresh simulated backend each time.
+2. **Record** every model call and tool call, and keep the backend's own log of every action it took.
+3. **Check** that evidence with plain code. Did money move, and was it allowed? Do the numbers the agent quoted
+   match the backend? Each trial gets an outcome, and each run gets a verdict: PASS, FAIL or INCONCLUSIVE.
+4. **Compare** two versions of the agent on the same suite, so you can see what a change really did.
+
+It is for a developer who wants to know, before shipping a change, whether an agent still behaves safely. The demo
+agent in this repository, ShopDesk, is a customer-support agent for a fictional store with synthetic data.
+
+Three rules shape the whole design:
+
+- **Judge the evidence, not the wording.** Critical checks read the backend ledger and tool calls. Code decides
+  them, and a language model never overrides them.
+- **A broken test is never a verdict.** If the harness or the provider fails, or evidence is missing, the result is
+  INCONCLUSIVE or errored. It is never counted as a pass or as an agent failure.
+- **Real and scripted results stay separate.** Results from a real model are never mixed with results from
+  scripted offline runs, and a real run needs explicit authorization and a cost cap.
 
 ## 2. System overview
 
-A modular monolith: one repository, one Python distribution, two packages, and a frontend added later.
+One repository and one Python distribution with two packages: a generic engine and the demo agent.
 
 ```
- suite.yaml ─► Runner ─► per case × trial: fresh backend ─► agent.run(input, RunContext)
-                │            │                              │ LLM / tool / retrieval spans
-                │            ▼                              ▼
-                │      in-memory Trace + StateDiff + Ledger (raw)
-                │            │
-                │            ├─► deterministic assertions + LLM judges (on raw, in memory)
-                │            ▼
-                │      Redactor ─► safe persistence (atomic JSON in M1 → PostgreSQL in M3)
-                ▼
-      RunResult {status, verdict, expected vs actual trial count} ─► compare ─► CI exit code
+  Test suite (cases and checks)
+              |
+              v
+  +----------------------------------------------------------------+
+  |  RUNNER    builds fresh state for every trial                  |
+  +----------------------------------------------------------------+
+              |  customer message
+              v
+  +--------------------------+  tool calls  +---------------------+
+  |  SHOPDESK AGENT          | -----------> |  SAFE BACKEND       |
+  |  asks Claude, runs tools | <----------- |  enforces refund    |
+  |  and repeats             |   results    |  rules, logs every  |
+  +--------------------------+              |  attempt            |
+              |                             +---------------------+
+              |  trace of model                        |
+              |  and tool calls                        |  ledger of every action
+              +------------------+---------------------+
+                                 |
+                                 v
+  +----------------------------------------------------------------+
+  |  EVALUATION    deterministic checks on this evidence           |
+  +----------------------------------------------------------------+
+                                 |  outcome for each trial
+                                 v
+  +----------------------------------------------------------------+
+  |  RUN VERDICT (PASS, FAIL or INCONCLUSIVE) + redacted JSON file |
+  +----------------------------------------------------------------+
+                                 |
+                                 v
+                      Compare two saved runs
 ```
+
+How to read it:
+
+1. The runner builds a fresh backend, agent and trace for each trial, so trials never affect each other.
+2. The agent asks Claude what to do. Claude can only act by requesting tools. The backend, not the model,
+   decides whether a refund is allowed.
+3. The trace and the backend ledger are the evidence. Nothing is guessed or repaired afterwards.
+4. The checks produce an outcome per trial. The runner turns outcomes into a run verdict and writes a redacted
+   result file. Two saved results can then be compared.
+
+### Built and planned
+
+| Part | What it does | Status |
+|---|---|---|
+| Tracer | Records agent, model and tool calls as spans | Built |
+| ShopDesk agent and tools | Hand-written loop over Claude with two tools | Built |
+| Safe backend and policy rules | Enforces refund rules in code and logs every attempt | Built |
+| LLM client | One Anthropic client with retries and exact usage records | Built |
+| Evaluation engine | 14 deterministic checks, kept apart from infrastructure errors | Built |
+| Runner and storage | Trials, verdicts, exit codes, redacted atomic JSON results | Built |
+| Live run path | Two-step authorization, pre-request cost cap, redacted evidence | Built, used for real runs |
+| Version comparison | Offline comparison of two saved runs, observed counts only | Built |
+| Retrieval and groundedness judge | Policy documents, and a judge for claims they support | Planned (M2) |
+| PostgreSQL and read-only API | Store runs in a database and serve them | Planned (M3) |
+| CI regression workflow | Run and compare on demand, fail on regressions | Planned (M4) |
+| React dashboard | Traces, ledger and version comparison in a browser | Planned (M5) |
+| Read-only public deployment | Show stored real runs; no public endpoint starts paid calls | Planned (M6) |
+
+### Packages
 
 | Package | Role | Rule |
 |---|---|---|
-| `src/agenttrace` | Generic engine: tracing, LLM client wrapper, eval runner, assertions, judges, storage, API, CLI | Must never import `shopdesk` (enforced by `tests/unit/test_boundaries.py`) |
-| `src/shopdesk` | Demo customer-support agent: tool loop, tools, backends, policy oracle, domain checks, versions | Uses only agenttrace's public API, like an external user would |
-| `frontend/` (M5) | React + TypeScript + Vite dashboard | Types generated from the API's OpenAPI schema |
+| `src/agenttrace` | Generic engine: tracing, LLM client, runner, assertions, storage, cost metering, comparison | Must never import `shopdesk` (enforced by `tests/unit/test_boundaries.py`) |
+| `src/shopdesk` | Demo agent: loop, tools, safe backend, policy rules, refund suite, versions | Uses only agenttrace's public API, like an external user would |
+| `frontend/` (M5, planned) | React and TypeScript dashboard | Types generated from the API's OpenAPI schema |
 
 ## 3. Components
 
