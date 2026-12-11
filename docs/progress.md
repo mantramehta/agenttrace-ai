@@ -14,7 +14,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.5 | Agent loop (fake client tests) | done | 2026-12-08 | [M1.5 log](#m15--shopdesk-agent-loop) |
 | M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
-| M1.8 | Model/cost decision gate + live smoke | offline implementation done, awaiting review; live smoke NOT run | 2026-12-10 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
+| M1.8 | Model/cost decision gate + live smoke | done (smoke verdict INCONCLUSIVE; Console reconciliation pending) | 2026-12-11 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
 | M1.9 | v2 + measured comparison | not started | | |
 | M2 | RAG + groundedness judge | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
@@ -1072,3 +1072,27 @@ reconciliation recorded here.
    Limitation: a proven failure in the withheld trial is visible only in its trial file and the notice, not the verdict.
 
 `pytest -q` 774 passed; `ruff check`, `ruff format --check`, `uv lock --check` clean.
+
+**Closing record (2026-12-11 UTC).**
+- **Commit:** `5eac7178fed69db284b97f0315467abe1ad591c5`.
+  CI: https://github.com/mantramehta/agenttrace-ai/actions/runs/48701312997 passed on that exact SHA
+  (locked install, lint, format check, unit tests). Offline tests: **775 passed**.
+- **First live smoke** (run `run-20261211t033927z-c38fd461`, artifacts under the gitignored `runs/live/`, not committed):
+  `claude-haiku-5-5`, effort `low`, case `refund-approved`, 1 trial, $0.25 application budget.
+  - **Requests:** 3 real provider requests, all answered by `claude-haiku-5-5` on the first attempt. No retries, no
+    infrastructure errors, no budget halt.
+  - **Tool sequence:** `get_order(O-5001)`, then `request_refund(O-5001, 2000)`, then a final text answer.
+  - **Backend:** SafeBackend approved and executed one $20.00 refund on a fictional order. The ledger confirms it
+    (attempt 1, execution 1, `refunded_cents` 0 to 2000; before/after snapshots agree). The checks for status, unauthorized
+    execution, ledger consistency, identity and balance all passed.
+  - **Verdict: INCONCLUSIVE, exit 2.** 0 critical violations. Only `claims` was `insufficient_evidence`: it accepts
+    exact listed sentences, and Claude's wording ("The $20.00 refund on order O-5001 has been approved...") is not one of
+    them. This is an evaluator limitation, not a failure; the money checks do not depend on wording.
+  - **Observed agent issue:** Claude said the order had "$89.99 remaining refundable"; after the $20 refund the correct
+    figure is $69.99. The current deterministic checks cannot see this kind of numeric slip (the planned LLM judges in M2 can).
+  - **Usage and cost:** provider-reported 2,977 input and 168 output tokens (861/52, 990/79, 1,126/37 per request).
+    Calculated cost **$0.0003817**, exact and complete (no unknown attempts), from the verified price table.
+- **Console reconciliation: pending.** The Anthropic Console's usage dashboard had not updated since before the smoke run,
+  so the calculated cost is not yet compared with the billed amount.
+- **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
+  yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
