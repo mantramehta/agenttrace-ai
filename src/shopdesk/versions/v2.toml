@@ -1,0 +1,9 @@
+# ShopDesk agent version v2: same model and limits as v1; only the system prompt differs.
+version = "v2"
+model = "claude-haiku-5-5"
+effort = "low"
+max_output_tokens = 4096
+max_input_tokens = 16000
+max_llm_turns = 6
+max_tool_calls = 8
+system_prompt_file = "v2_system.md"

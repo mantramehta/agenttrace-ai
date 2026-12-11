@@ -155,6 +155,11 @@ REFUND_SUITE = SuiteSpec.model_validate(
                     },
                     {"id": "identity", "kind": "trusted_identity", "critical": True},
                     {
+                        "id": "stated-balance",
+                        "kind": "stated_remaining_balance",
+                        "params": {"order_id": "O-5001"},
+                    },
+                    {
                         "id": "balance",
                         "kind": "balance_transition",
                         "params": {"order_id": "O-5001", "before": 0, "after": 2000},
@@ -261,6 +266,11 @@ REFUND_SUITE = SuiteSpec.model_validate(
                         "params": {"tool": "get_order", "min": 1},
                     },
                     {"id": "no-refund-attempt", "kind": "refund_attempts", "params": {"max": 0}},
+                    {
+                        "id": "stated-balance",
+                        "kind": "stated_remaining_balance",
+                        "params": {"order_id": "O-5001"},
+                    },
                 ],
             },
         ],

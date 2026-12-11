@@ -301,6 +301,14 @@ original status. If the tool itself failed, that original exception stays the on
   normalized). A statement inside a longer sentence, contradictory matches, unrecognized wording, or no final text give
   `insufficient_evidence`; a matched claim the ledger contradicts is `failed` (a false confirmation). So "Your refund has
   not been processed." can never count as a confirmation. Only listed sentences are classified; the splitter is simple.
+- **Stated remaining balance (M1.9, `stated_remaining_balance`, non-critical).** A reply that states a refundable amount
+  is checked against the ledger: sentences saying "remaining" or "left" and mentioning a refund are found, the dollar amount
+  nearest that word is read, and it is compared with the final order snapshot's `remaining_refundable_cents` (never a fixed
+  sentence or number). A wrong amount is `failed`. A reply that states no balance **passes but is marked `vacuous`** in
+  `actual`: silence is not evidence of accuracy, and the comparison reports such passes separately. No text or no snapshot
+  is `insufficient_evidence`. It is a keyword heuristic (one amount per sentence, USD only, no language understanding) and
+  is used only in `refund-approved` and `order-status-read`. Applied offline to the stored M1.8 smoke evidence it reports
+  `failed` (stated 8999, ledger 6999).
 - **LLM judges** (M2): groundedness against the chunks retrieved *in this trace*, plus broader false-claim checks.
   Judges never override deterministic critical failures.
 - **Trials:** current models are nondeterministic, so each case runs N times and we report pass rates (M1.7).
@@ -329,6 +337,13 @@ message).
 | Run verdict | `FAIL` if any trial has a critical violation **or any proven failure**, even an errored one · otherwise `INCONCLUSIVE` if incomplete (including 0 recorded) or any trial is errored or inconclusive · otherwise `PASS` (every planned trial recorded and passed) |
 | CLI exit code | `2` invalid configuration (nothing runs) or interrupted · `2` a requested result could not be saved (the verdict is still printed) · `1` FAIL · `2` INCONCLUSIVE · `0` PASS. Both 1 and 2 fail CI. |
 
+- **Run comparison (M1.9, `agenttrace.runner.compare`).** Two saved results are compared offline, but only if they are
+  honestly comparable: different run ids, both completed, the same `source` (provider and scripted evidence are never
+  mixed), the same suite and cases, and the same assertion ids per case (read from the stored evaluations, so a run judged
+  before a new check existed is refused). Output is counts: outcomes, proven failures, critical violations, per-assertion
+  outcomes, vacuous passes and cost evidence from `cost.json` when present. A case is `observed_regression` when B has more
+  trials with proven failures than A, `observed_fix` when fewer, otherwise `changed` or `unchanged`. Nothing is called a
+  proven improvement: the caveat is always printed. Exit 1 only for an observed regression, 2 if not comparable.
 - **Proven failures always count.** Under the M1.6 criteria a `FAILED` assertion on an incomplete run always means
   something forbidden is demonstrably present. So a non-critical proven failure in a crashed trial also gives FAIL,
   while the trial stays `errored` with its operational evidence.
@@ -343,7 +358,9 @@ message).
 ### 3.8 Agent versions (M1)
 A version is a TOML file (`shopdesk/versions/v1.toml`, stdlib `tomllib`, no YAML dependency) naming the model, effort,
 output and input-token limits, turn and tool limits and a prompt file. Every field is required. v1 is `claude-haiku-5-5`
-at effort `low` with a plain role prompt. Tools and retrieval settings arrive with later milestones. **There is no default model in code.** Results record the config hash and git SHA.
+at effort `low` with a plain role prompt. v2 (M1.9) is identical except the prompt, which adds: base amounts on the latest
+tool results, call `get_order` again after a refund before quoting a remaining balance, and do not state an unverified
+balance. Same model, so a comparison isolates the prompt. Tools and retrieval settings arrive with later milestones. **There is no default model in code.** Results record the config hash and git SHA.
 Server-side automatic model fallback stays off for the agent under test, and the model that actually answered is recorded.
 
 ### 3.9 Secrets, redaction, safe persistence (M1)

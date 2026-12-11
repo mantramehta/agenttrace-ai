@@ -2,7 +2,7 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.8 (cost-controlled live path, not yet run against a provider).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
+> **Status: M1.9 (version comparison, implemented offline; the live v1-vs-v2 run is not done yet).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
 > secure tools layer, a single Anthropic client, a redaction boundary, a hand-written ShopDesk agent loop,
 > a deterministic evaluation engine with a refund suite, and an offline runner (trials, verdicts, exit codes,
 > redacted atomic JSON results) exist. All are tested offline with scripted, mocked and synthetic evidence;
@@ -69,6 +69,14 @@ uv run python -m shopdesk.evaluation.live_cli --version src/shopdesk/versions/v1
 The cap is an application budget enforced before each request, not a provider billing guarantee; set a spend
 limit in the provider console as well. Results go to `runs/live/<run_id>/` (gitignored) and are labeled `provider_run`.
 Never run it in CI.
+
+Compare two saved runs offline (no key, no network, nothing written; only runs of the same source and assertions):
+
+```bash
+uv run python -m agenttrace.runner.compare_cli <run A result.json> <run B result.json> --label-a v1 --label-b v2
+```
+
+It reports observed counts and prints a reminder that a few trials prove nothing. Exit 1 means a regression was observed.
 
 Copy `.env.example` to `.env` for later milestones that need API keys. Never commit `.env`.
 

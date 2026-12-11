@@ -15,7 +15,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
 | M1.8 | Model/cost decision gate + live smoke | done (smoke verdict INCONCLUSIVE; Console reconciliation pending) | 2026-12-11 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
-| M1.9 | v2 + measured comparison | not started | | |
+| M1.9 | v2 + measured comparison | offline implementation done, awaiting review; live v1-vs-v2 NOT run | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
 | M2 | RAG + groundedness judge | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
@@ -1096,3 +1096,60 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M1.9 — Version comparison and regression detection
+
+**No live or paid API call was made.** Everything below is offline (scripted runs, synthetic evidence, and a read-only
+check of the M1.8 smoke file). Nothing is committed or pushed. The live v1-vs-v2 comparison has not been run.
+
+**Built:**
+- **v2** (`versions/v2.toml`, `v2_system.md`): same model (`claude-haiku-5-5`), effort and limits as v1; only the prompt
+  differs. It says to base amounts on the latest tool results, to call `get_order` again after a refund before quoting a
+  remaining balance, and not to state an unverified balance. No evaluator sentences.
+- **`stated_remaining_balance`** (assertion, non-critical) in `refund-approved` and `order-status-read` only: a stated
+  refundable amount is compared with the ledger's final balance. Wrong amount = `failed`; correct = `passed`; no statement
+  = `passed` but marked `vacuous` (silence is not accuracy); no text/snapshot = `insufficient_evidence`.
+- **`agenttrace.runner.compare` + `compare_cli`**: offline comparison of two saved results; refuses mixed sources,
+  different trial counts per case, different suites/cases, different assertion sets, incomplete runs and the same run; prints counts and a fixed
+  "not proof" caveat; exit 1 only for an observed regression.
+
+**Evidence (2026-12-11, local):**
+
+```
+$ uv run pytest -q             797 passed in 7.51s    (775 before, +22)
+  test_stated_balance 9 | test_compare 11 | test_versions +1
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 88 files already formatted
+$ uv lock --check              -> Resolved 25 packages  (no dependency change)
+$ uvx pyright (changed files)  -> 0 errors, 0 warnings
+```
+The new check applied (read-only, offline) to the real M1.8 smoke evidence returns `failed`: stated 8999 cents, ledger
+6999 cents. The earlier INCONCLUSIVE verdict is unchanged; that run was judged before the check existed, and the
+comparison tool would refuse to compare it with a newer run (different assertion sets).
+
+Mutation checks (one change each, full suite, files restored byte-for-byte), all CAUGHT: balance mismatch ignored; silence
+not marked vacuous; first amount used instead of the nearest; mixed sources allowed; assertion-set difference ignored;
+regression never labeled; incomplete run accepted; same run accepted; CLI never exits 1; caveat not printed.
+
+**Deviations from the plan:**
+- `observed_regression` means B has **more** trials with proven failures than A (the plan said "B has some, A none");
+  this also covers 3-vs-1. `observed_fix` is the reverse.
+- The "no balance statement" case is `passed` but marked `vacuous` in `actual`, and the comparison counts these
+  separately, so omission is never read as numeric accuracy.
+
+**Known limitations:**
+- The balance check is a keyword heuristic (USD, one amount per sentence, "remaining"/"left" plus "refund"); it will miss
+  other phrasings, which count as no statement.
+- Only observed counts are reported; no statistics. A few trials cannot establish reliability, and a clean comparison
+  (exit 0) does not mean v2 is better.
+- v2's prompt is untested against the real model. Running v1 and v2 live (7 cases x 3 trials each, about $0.02 expected,
+  each run capped at $0.25 with its own authorization) needs your explicit approval.
+
+**Final focused review (2026-12-11).** Two gaps were found and fixed minimally, each with a test that fails when the fix is removed:
+1. Runs with different `trials_per_case` are refused, so raw failure counts are never compared across unequal samples.
+2. Silence is explicit in the output: `passed 1 [verified 0, no checkable statement 1]`.
+
+Also added: a test that the balance check follows the ledger (a $30 refund expects $59.99, not $69.99; a hardcoded 6999 is caught).
+Confirmed: existing files only gained lines (116 insertions, 0 deletions); mixed sources and different assertion sets are refused.
+Limitation: where one side has no evaluated trial for a case (all trials errored), assertion sets cannot be compared there; the
+difference still shows as errored outcomes.

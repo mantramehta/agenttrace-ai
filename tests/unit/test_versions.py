@@ -107,3 +107,26 @@ def test_errors_never_echo_file_content(tmp_path: Path) -> None:
     assert "CANARY" not in str(info.value)
     assert isinstance(load_version(write(tmp_path)), LoadedVersion)
     assert issubclass(StorageError, RuntimeError)  # (import sanity for the shared test module)
+
+
+def test_v2_changes_only_the_prompt() -> None:
+    v1, v2 = load_version(VERSIONS_DIR / "v1.toml"), load_version(VERSIONS_DIR / "v2.toml")
+    assert v2.version == "v2"
+    one, two = v1.config, v2.config
+    assert (
+        two.model,
+        two.effort,
+        two.max_output_tokens,
+        two.max_llm_turns,
+        two.max_tool_calls,
+    ) == (
+        one.model,
+        one.effort,
+        one.max_output_tokens,
+        one.max_llm_turns,
+        one.max_tool_calls,
+    )
+    assert v2.max_input_tokens == v1.max_input_tokens
+    assert two.system_prompt != one.system_prompt and v2.config_sha256 != v1.config_sha256
+    assert "get_order again" in (two.system_prompt or "")
+    assert "69.99" not in (two.system_prompt or "")  # no evaluator sentences or numbers

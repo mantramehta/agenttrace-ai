@@ -4,6 +4,13 @@ The domain injects one callable, `TrialExecutor(case, trial_index) -> TrialAttem
 all per-trial state. This package never imports a domain package (e.g. `shopdesk`).
 """
 
+from agenttrace.runner.compare import (
+    ComparisonError,
+    RunComparison,
+    compare_runs,
+    format_comparison,
+    load_run,
+)
 from agenttrace.runner.models import (
     MAX_TRIALS_PER_CASE,
     MAX_TRIALS_PER_RUN,
@@ -43,6 +50,8 @@ __all__ = [
     "MAX_TRIALS_PER_CASE",
     "MAX_TRIALS_PER_RUN",
     "SCHEMA_VERSION",
+    "ComparisonError",
+    "RunComparison",
     "RunConfigError",
     "RunResult",
     "RunStatus",
@@ -56,10 +65,13 @@ __all__ = [
     "TrialResult",
     "Verdict",
     "aggregate",
+    "compare_runs",
     "atomic_write_text",
     "check_destination",
     "error_code",
     "exit_code",
+    "format_comparison",
+    "load_run",
     "new_run_id",
     "read_run_result",
     "run_suite",

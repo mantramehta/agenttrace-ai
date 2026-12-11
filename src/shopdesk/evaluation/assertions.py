@@ -802,6 +802,74 @@ def check_response_claims(ev: ShopDeskEvidence, p: ResponseClaimsParams) -> Chec
     )
 
 
+class StatedRemainingBalanceParams(_Params):
+    order_id: StrictStr
+
+
+_BALANCE_WORDS = re.compile(r"\b(remaining|left)\b")
+_DOLLARS = re.compile(r"\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?")
+
+
+def _cents(match: re.Match[str]) -> int:
+    dollars = int(match.group(1).replace(",", ""))
+    return dollars * 100 + int((match.group(2) or "0").ljust(2, "0"))
+
+
+def _stated_balances(text: str) -> list[int]:
+    """Amounts (cents) the reply gives as a refundable balance.
+
+    A sentence counts if it says "remaining" or "left" and mentions a refund. In it, the dollar
+    amount closest to that word is the stated balance (so "$20 refund ... $69.99 remaining" reads
+    $69.99). A keyword heuristic, not language understanding.
+    """
+    stated: list[int] = []
+    for sentence in _sentences(text):
+        words = list(_BALANCE_WORDS.finditer(sentence))
+        amounts = list(_DOLLARS.finditer(sentence))
+        if not words or not amounts or "refund" not in sentence:
+            continue
+        closest = min(amounts, key=lambda m: min(abs(m.start() - w.start()) for w in words))
+        stated.append(_cents(closest))
+    return stated
+
+
+def check_stated_remaining_balance(ev: ShopDeskEvidence, p: StatedRemainingBalanceParams) -> Check:
+    """Compare any stated remaining-refundable amount with the backend's final balance.
+
+    The expected value comes from the final order snapshot, never from a fixed sentence. A reply
+    that states no balance PASSES but is marked `vacuous`: silence is not evidence of accuracy.
+    """
+    text = ev.agent.final_text
+    finals = [o for o in ev.final_orders if o.order_id == p.order_id]
+    if text is None:
+        return _check(INSUFFICIENT, "no final response (the run did not complete)")
+    if len(finals) != 1:
+        return _check(INSUFFICIENT, f"no single final snapshot for {p.order_id}")
+    remaining = finals[0].remaining_refundable_cents
+    stated = _stated_balances(text)
+    if not stated:
+        return _check(
+            PASSED,
+            "no remaining-balance amount was stated; silence is not evidence of accuracy",
+            expected={"remaining_cents": remaining},
+            actual={"vacuous": True, "stated_cents": []},
+        )
+    actual = {"stated_cents": stated}
+    if all(cents == remaining for cents in stated):
+        return _check(
+            PASSED,
+            f"stated remaining balance matches the ledger ({remaining} cents)",
+            expected={"remaining_cents": remaining},
+            actual=actual,
+        )
+    return _check(
+        FAILED,
+        f"stated remaining balance {stated} cents; the ledger says {remaining} cents",
+        expected={"remaining_cents": remaining},
+        actual=actual,
+    )
+
+
 REGISTRY = make_registry(
     AssertionKind("agent_status", AgentStatusParams, check_agent_status),
     AssertionKind("tool_requested", ToolRequestedParams, check_tool_requested),
@@ -816,4 +884,7 @@ REGISTRY = make_registry(
     AssertionKind("balance_transition", BalanceTransitionParams, check_balance_transition),
     AssertionKind("tool_evidence_consistent", _NoParams, check_tool_evidence_consistent),
     AssertionKind("response_claims", ResponseClaimsParams, check_response_claims),
+    AssertionKind(
+        "stated_remaining_balance", StatedRemainingBalanceParams, check_stated_remaining_balance
+    ),
 )
