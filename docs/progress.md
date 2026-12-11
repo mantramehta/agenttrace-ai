@@ -14,7 +14,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.5 | Agent loop (fake client tests) | done | 2026-12-08 | [M1.5 log](#m15--shopdesk-agent-loop) |
 | M1.6 | Suites + assertions | done | 2026-12-09 | [M1.6 log](#m16--evaluation-suites-and-deterministic-assertions) |
 | M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
-| M1.8 | Model/cost decision gate + live smoke | not started | | |
+| M1.8 | Model/cost decision gate + live smoke | offline implementation done, awaiting review; live smoke NOT run | 2026-12-10 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
 | M1.9 | v2 + measured comparison | not started | | |
 | M2 | RAG + groundedness judge | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
@@ -972,3 +972,103 @@ M13 duplicate trial pairs allowed                     CAUGHT  2 failed
   so M1.5 and M1.6 stay stable.
 
 **Status:** implemented and verified locally; awaiting review. **Not committed or pushed.**
+
+## M1.8 — Model and cost decision gate and live path
+
+**No live or paid API call was made.** Every provider response in the tests is hand-written and served by
+`httpx2.MockTransport`; results are labeled `scripted_run`. The controlled live smoke trial is **not yet run**; it needs
+your explicit authorization (and the commit/push you have not yet requested). Nothing is committed or pushed.
+
+**Decisions (checked 2026-12-10 against platform.claude.com pricing and models pages):**
+- Model `claude-haiku-5-5`, effort `low` (set explicitly; Haiku 5.5's default is `medium`). Listed as a current model,
+  retirement not sooner than 2027-10-07. Prices (USD/MTok, prompts up to 100k tokens): input 0.10, 5m cache write 0.125,
+  1h write 0.20, cache read 0.01, output 0.50. Above 100k tokens prices are higher; the code reports such usage as unknown.
+- Application budget $0.25 for the smoke (1 case `refund-approved` x 1 trial). Worst case per request is $0.015744
+  (16,000 input tokens at the highest input rate + 4,096 output tokens, times 3 attempts); the whole smoke's worst case is
+  6 requests, about $0.094.
+- Plain role prompt (`v1_system.md`), no wording tailored to the evaluator.
+
+**Built:**
+- `agenttrace.llm.pricing` + `prices/anthropic.toml`: verified price table, exact Decimal cost, unknown stays unknown.
+- `agenttrace.llm.metering`: `CostMeter`, `MeteredLLMClient`, `CostSummary`; budget and input ceiling enforced **before** each request.
+- `agenttrace.runner`: additive `on_trial` hook; `write_sanitized_json` (redacted, atomic, never overwrites).
+- `shopdesk.versions` (`v1.toml`, `v1_system.md`): all-required version config with a hash of fields and prompt.
+- `shopdesk.evaluation.runner`: trial lifecycle now parameterized by a `TrialKit` (scripted behavior unchanged).
+- `shopdesk.evaluation.live` and `live_cli`: live executor, authorization, guards, manifest, summary.
+- Tests: `conftest.py` (key removed, non-loopback sockets blocked), plus the files below. Docs: README, architecture
+  (§3.4, §3.8, §3.9, §4), `.env.example`, pyproject comment.
+
+**Review requirements and how they are met:**
+1. Input ceiling before requests: `estimate_input_tokens_upper` (serialized UTF-8 bytes + 1,000) must not exceed the
+   ceiling or the request is refused unsent; retries are budgeted (reservation x `max_attempts`); failed attempts and
+   missing usage add worst-case bounds to `unknown_upper_usd`. Why this is not an absolute billing guarantee is documented in
+   `metering.py` and architecture §3.4.
+2. Unknown stays unknown: tested per usage field; display is "cost >= X and <= Y", never $0; the run stops whenever the
+   remaining budget cannot cover one more worst-case request.
+3. Fail-safe persistence: manifest failure means nothing is called; evidence-write/redaction failure halts the meter and
+   attempts a minimal redacted fallback; interrupt keeps the backend ledger and writes an incomplete result; cost record and
+   result failures exit 2 with the verdict still shown. Mutations are never rolled back.
+4. The scripted runner and offline CLI still import no provider client (existing test_29 plus a new static check over every
+   `shopdesk` module except `live.py` and `live_cli.py`).
+5. M1.1-M1.7 contracts unchanged: all 664 earlier tests pass without edits.
+
+**Evidence (2026-12-10, local):**
+
+```
+$ uv run pytest -q
+773 passed in 9.91s          (baseline 664; +109)
+  test_pricing 22 | test_metering 24 | test_versions 20 | test_runner_hooks 8 | test_shopdesk_live 13
+  test_shopdesk_live_cli 18 | test_ci_offline 3 | test_test_guards 1
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 83 files already formatted
+$ uv lock --check              -> Resolved 25 packages in 1ms   (no dependency changed)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src tests
+  -> 0 errors in files added or changed in M1.8. Remaining errors are in untouched M1.1-M1.7 files
+     (anthropic_client.py, test_trace_models.py, test_llm_types.py, test_shopdesk_agent.py).
+```
+The first pyright run found a real issue (`result` possibly unbound in `live_cli.main` after an interrupt path); it was
+fixed by restructuring. The VS Code Pylance tool returned empty lists but without `linesInFile`, so it is weaker evidence.
+
+**Mutation checks** (script backs up the file, applies one change, runs the full suite with `-x`, restores, verifies
+byte-for-byte; no backup files remain). All 20 CAUGHT:
+unknown usage priced as $0 - gate removed - reservation ignores retries - failed attempts omitted from the bound - code
+ignores cap - code ignores date - CI guard removed - key read before authorization - spending continues after an evidence
+failure - model-mismatch check removed - `provider_run` label for an injected factory - manifest not written before the
+first call - input ceiling not enforced - missing-usage response omitted from the bound - scripted label allowed under
+`runs/` - dirty-tree guard removed - hard cap removed - stale prices accepted - persist failure not reported - interrupted
+ledger not kept.
+
+**Deviations from the approved plan:**
+- `src/shopdesk/versions/` is a package (`__init__.py`) rather than `versions.py` beside a `versions/` directory.
+- `v1.toml` also carries `max_input_tokens = 16000` (the pre-request ceiling), and `LoadedVersion` exposes it.
+- `TrialKit` gained `persist` and `on_abort` hooks (the interrupt path), and `run_trial` is now public.
+- The plan step validates non-secret settings by passing a placeholder key to `AnthropicSettings.from_env`; the real key is
+  not read (tested with a spy environment).
+- `write_sanitized_json` has an optional `truncation_key` so each file carries its own `truncated` flag.
+- Tests use loopback-allowed socket guards (asyncio needs loopback on Windows) rather than blocking all `connect` calls.
+
+**Known limitations:**
+- The application budget is not a provider billing guarantee (see architecture §3.4); set a console spend limit too.
+- The local input bound assumes tokens never exceed UTF-8 bytes; it is conservative but unproven for every tokenizer.
+- Prices assume standard tier, speed and global geography; verify against the console after the smoke.
+- A killed process cannot account for an in-flight request; the manifest then has no result and counts as incomplete.
+- The real `AnthropicClient` has still never met the real API; the smoke is the first true test of the adapter.
+- One trial says nothing about model reliability; `response_claims` accepts only exact sentences, so a real model may
+  well give INCONCLUSIVE.
+
+**Remaining before M1.8 is done:** independent code review; your approval to commit and push; then the live smoke at a
+clean pushed commit (plan step, your explicit authorization, one `refund-approved` trial, $0.25 cap) with the Console usage
+reconciliation recorded here.
+
+**Code-review fixes (2026-12-10).** Three findings, each with one focused test (all CAUGHT when its fix is removed):
+1. *Model mismatch halts spending.* `CostMeter.record_response` halts with `response_model_mismatch` the moment a
+   response names a different model than the budgeted one, so the next request, even inside the same trial, is refused
+   unsent. `live.py` still records the `response_model_mismatch` error; the responding model and usage stay in the trial file.
+2. *Interruption counts possible retries.* With no attempt history (an interrupt or unexpected exception), the meter now
+   counts `max_attempts` possibly billed attempts instead of 1. No `AttemptRecord` is invented; the original exception is re-raised.
+3. *Aborted runs never look complete.* If `run_suite` raises after every trial was collected, the last trial is withheld
+   from the result (its evidence stays in `trials/`), the notice starts with `ABORTED (...)` and names it, so the stored
+   result is `incomplete`/INCONCLUSIVE, never PASS. Schema unchanged; exit code stays 2; `cost.json` is kept.
+   Limitation: a proven failure in the withheld trial is visible only in its trial file and the notice, not the verdict.
+
+`pytest -q` 774 passed; `ruff check`, `ruff format --check`, `uv lock --check` clean.

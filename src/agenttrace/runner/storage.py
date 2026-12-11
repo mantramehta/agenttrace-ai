@@ -109,6 +109,43 @@ def write_run_result(
     return path
 
 
+def write_sanitized_json(
+    payload: object,
+    path: Path,
+    *,
+    known_secrets: tuple[str | SecretStr, ...] = (),
+    truncation_key: str | None = None,
+) -> bool:
+    """Redact `payload` and atomically publish it at `path` (never overwriting). Fails closed.
+
+    For supporting evidence (trial records, cost summaries, manifests), not for the verdict-bearing
+    `RunResult`. Over-limit data is truncated by the sanitizer; the return value says whether any
+    truncation marker is present. With `truncation_key`, that flag is also written into the file
+    itself (top-level key), so a reader of the file alone can tell. Errors carry no data.
+    """
+    path = Path(path)
+    if not path.parent.is_dir():
+        raise StorageError("output directory does not exist")
+    try:
+        sanitized = sanitize(payload, known_secrets=known_secrets)
+    except SanitizationError:
+        raise StorageError("redaction failed") from None
+    truncated = _contains_truncation_marker(sanitized)
+    if truncation_key is not None and isinstance(sanitized, dict):
+        sanitized[truncation_key] = truncated
+    try:
+        text = json.dumps(sanitized, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    except (TypeError, ValueError):
+        raise StorageError("redacted payload is not valid JSON") from None
+    if path.exists():
+        raise StorageError("refusing to overwrite an existing file")
+    try:
+        atomic_write_text(path, text)
+    except Exception as exc:
+        raise StorageError(f"write failed: {type(exc).__name__}") from None
+    return truncated
+
+
 def read_run_result(path: Path) -> RunResult:
     """Read and fully validate a stored result (schema version, identities, counts, verdict)."""
     return RunResult.model_validate_json(Path(path).read_text(encoding="utf-8"))

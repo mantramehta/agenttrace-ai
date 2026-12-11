@@ -2,11 +2,12 @@
 
 **Regression testing for AI agents, based on what the agent actually did, not just what it said.**
 
-> **Status: M1.7 (evaluation runner).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
+> **Status: M1.8 (cost-controlled live path, not yet run against a provider).** The tracer, ShopDesk refund-policy oracle, safe simulated backend,
 > secure tools layer, a single Anthropic client, a redaction boundary, a hand-written ShopDesk agent loop,
 > a deterministic evaluation engine with a refund suite, and an offline runner (trials, verdicts, exit codes,
 > redacted atomic JSON results) exist. All are tested offline with scripted, mocked and synthetic evidence;
-> no paid LLM call has been made. Live model runs and the features below are planned.
+> no paid LLM call has been made. A live path with explicit authorization, a pre-request cost budget and redacted
+> provider evidence exists (M1.8); the first controlled smoke run is pending. The features below are planned.
 > Progress and verification evidence: [docs/progress.md](docs/progress.md).
 
 ## The problem
@@ -56,6 +57,18 @@ uv run python -m shopdesk.evaluation.cli --output-dir <dir>    # redacted JSON; 
 
 Exit codes: `0` PASS, `1` FAIL, `2` INCONCLUSIVE, invalid configuration, or a requested result that could not
 be saved. Scripted results are labeled `scripted_run` and say nothing about any model's reliability.
+
+Live (paid) run, M1.8. Only with your own key, a clean git tree, and an explicit two-step authorization:
+
+```bash
+# step 1: prints the plan and an authorization code; reads no key, calls nothing, exits 2
+uv run python -m shopdesk.evaluation.live_cli --version src/shopdesk/versions/v1.toml     --case refund-approved --trials 1 --max-cost-usd 0.25
+# step 2: the same command plus --authorize <code> (valid for that exact plan and the UTC date)
+```
+
+The cap is an application budget enforced before each request, not a provider billing guarantee; set a spend
+limit in the provider console as well. Results go to `runs/live/<run_id>/` (gitignored) and are labeled `provider_run`.
+Never run it in CI.
 
 Copy `.env.example` to `.env` for later milestones that need API keys. Never commit `.env`.
 

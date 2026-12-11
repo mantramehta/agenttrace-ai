@@ -1,0 +1,9 @@
+# ShopDesk agent version v1. Every field is required: there are no defaults, and no default model.
+version = "v1"
+model = "claude-haiku-5-5"
+effort = "low"
+max_output_tokens = 4096
+max_input_tokens = 16000
+max_llm_turns = 6
+max_tool_calls = 8
+system_prompt_file = "v1_system.md"

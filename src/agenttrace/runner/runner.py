@@ -97,12 +97,17 @@ def run_suite(
     notice: str,
     run_id: str | None = None,
     clock: Callable[[], datetime] = utc_now,
+    on_trial: Callable[[TrialResult], None] | None = None,
 ) -> RunResult:
     """Run every selected case `trials` times and aggregate. Configuration is checked first.
 
     An `Exception` from the executor is a harness bug: that trial is recorded as errored and the
     run continues. A `BaseException` (e.g. KeyboardInterrupt) propagates: an aborted run never
     produces a result that could be mistaken for a finished one.
+
+    `on_trial`, if given, is called with each finished trial result right after it is recorded
+    (a checkpoint hook for the caller). Its exceptions are NOT swallowed: a failed checkpoint
+    aborts the run, so the caller never keeps spending without keeping its evidence.
     """
     if isinstance(trials, bool) or not isinstance(trials, int):
         raise RunConfigError("trials must be an integer")
@@ -122,9 +127,10 @@ def run_suite(
                     raise TypeError("executor must return a TrialAttempt")
             except Exception as exc:  # a harness bug: recorded, never a pass
                 attempt = TrialAttempt(errors=(TrialError(stage="runner", code=error_code(exc)),))
-            results.append(
-                TrialResult.from_attempt(case.id, index, _checked(case, source, attempt))
-            )
+            result = TrialResult.from_attempt(case.id, index, _checked(case, source, attempt))
+            results.append(result)
+            if on_trial is not None:
+                on_trial(result)
     finished_at = clock()
 
     return RunResult.build(

@@ -36,6 +36,7 @@ from agenttrace.runner.storage import (
     check_destination,
     read_run_result,
     write_run_result,
+    write_sanitized_json,
 )
 
 __all__ = [
@@ -66,4 +67,5 @@ __all__ = [
     "summarize_trace",
     "trial_outcome",
     "write_run_result",
+    "write_sanitized_json",
 ]

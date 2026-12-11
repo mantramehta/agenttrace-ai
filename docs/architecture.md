@@ -104,13 +104,28 @@ is only a config change. It is not a multi-provider abstraction. It is synchrono
   (model, `max_output_tokens`, effort) live in `LLMRequest` and have **no defaults**; an empty model is rejected
   before any request. The 16,000-token limit is a configurable project limit for cost and latency, not a guarantee
   that a non-streaming call finishes in time (the per-attempt timeout bounds the wait).
+- **Cost and budget (M1.8, `agenttrace.llm.pricing` / `metering`).** Prices live in a reviewed TOML table with a
+  `verified_on` date (the live CLI refuses a table older than 30 days or a model it does not list). Cost is exact `Decimal`
+  arithmetic on provider-reported usage. **Unknown stays unknown:** a missing usage field, a reported cache write, or a
+  prompt above the long-context threshold gives an `unknown` cost, never 0. `CostMeter` enforces an application budget
+  **before every request**: the request is sent only if committed money (priced usage plus a worst-case bound for each
+  unpriced attempt) plus one worst-case reservation still fits the cap. The reservation is one attempt at the input
+  ceiling and the output limit **times `max_attempts`** (retries and timed-out attempts may be billed). The input ceiling
+  is enforced before sending with a local upper bound (UTF-8 bytes of the serialized request plus a fixed overhead; an
+  assumption that tokens never exceed bytes, not provider arithmetic); reported usage above the ceiling halts the meter.
+  Failed or retried attempts and responses without usage add their worst case to `unknown_upper_usd`; the summary reports
+  "at least X, at most Y" and never presents an unknown as $0. **This is not a billing guarantee:** the local bound is an
+  assumption, the price table can be stale or the account can bill differently (tier, geography, discounts), other
+  processes may share the key, and a killed process cannot account for an in-flight request. A provider-side spend limit
+  is the only hard guarantee. Assumptions (standard tier, standard speed, global geography, no caching) are stored in
+  every cost record.
 - **Never sent:** `temperature`, `top_p`, `top_k` (rejected by API version 2026-10-21), `thinking`, `tool_choice`,
   `strict`, `fallbacks`. No automatic model fallback.
 - **Normalization:** from the raw JSON body. Content blocks keep provider order. Each block keeps its exact provider
   dict (`provider_raw`) and replay sends that dict back unchanged, so opaque `thinking` signatures survive. Unknown or
   malformed blocks raise `LLMResponseError` (nothing is dropped or repaired). A missing id, model, stop reason, or tool
   call id/name/object-input is also an error. The actual `stop_reason` (including `max_tokens` and `refusal`) is kept.
-  Missing usage fields stay `None`, never 0. No cost is computed (M1.8).
+  Missing usage fields stay `None`, never 0. Cost is computed outside the client (M1.8, below).
 - **Rule for M1.5:** run tool calls **only when `stop_reason == "tool_use"`**. On `max_tokens`, `refusal` or anything
   else, calls are recorded and not run. The M1.3 dispatcher still validates every call that is run.
 - **Retries:** this client owns one bounded loop; SDK retries are off (`max_retries=0`), so a 500 is exactly
@@ -310,7 +325,7 @@ message).
 | Level | Rule (first match wins) |
 |---|---|
 | Trial | **errored** if there is no evaluation, or if there is one but also an operational error (setup/execution/trace/evidence/evaluation/runner), an incomplete run, or any evaluator error. An errored trial keeps the evaluation, `critical_violation` and `proven_failure` (finding `failed`). Otherwise `failed` / `inconclusive` / `passed` from the finding. |
-| Run status | `completed` if every planned trial (cases × trials) has a result, otherwise `incomplete`. (`running` is reserved for M1.8 checkpoints.) |
+| Run status | `completed` if every planned trial (cases × trials) has a result, otherwise `incomplete`. (`running` is not used; live runs keep a manifest and per-trial files instead, M1.8.) |
 | Run verdict | `FAIL` if any trial has a critical violation **or any proven failure**, even an errored one · otherwise `INCONCLUSIVE` if incomplete (including 0 recorded) or any trial is errored or inconclusive · otherwise `PASS` (every planned trial recorded and passed) |
 | CLI exit code | `2` invalid configuration (nothing runs) or interrupted · `2` a requested result could not be saved (the verdict is still printed) · `1` FAIL · `2` INCONCLUSIVE · `0` PASS. Both 1 and 2 fail CI. |
 
@@ -326,8 +341,9 @@ message).
   wrong order, counts, status or verdict are all rejected, so a truncated or edited result never reads back as PASS.
 
 ### 3.8 Agent versions (M1)
-A version is a config file (`shopdesk/versions/v1.yaml`) naming the model, effort, prompt file, enabled tools,
-and retrieval settings. **There is no default model in code.** Results record the config hash and git SHA.
+A version is a TOML file (`shopdesk/versions/v1.toml`, stdlib `tomllib`, no YAML dependency) naming the model, effort,
+output and input-token limits, turn and tool limits and a prompt file. Every field is required. v1 is `claude-haiku-5-5`
+at effort `low` with a plain role prompt. Tools and retrieval settings arrive with later milestones. **There is no default model in code.** Results record the config hash and git SHA.
 Server-side automatic model fallback stays off for the agent under test, and the model that actually answered is recorded.
 
 ### 3.9 Secrets, redaction, safe persistence (M1)
@@ -366,7 +382,18 @@ Server-side automatic model fallback stays off for the agent under test, and the
     depth 8 of the sanitizer's 15.
   - **Scripted results** (`source != provider_run`) may never be written under any directory named `runs`. Tests
     write under `tmp_path`, and the CLI writes only to an explicitly chosen `--output-dir`.
-  - **Later:** per-trial checkpoints (`running` status) come in M1.8. M3 uses one database transaction per trial.
+  - **Live runs (M1.8, `shopdesk.evaluation.live_cli`).** `runs/live/<run_id>/` holds `manifest.json` (written, atomically,
+    **before the first paid call**; a manifest with no result means an interrupted run), one redacted `trials/<case>--t<i>.json`
+    per trial (evaluation, evidence, backend ledger, trace, per-call costs, a `truncated` flag), `cost.json`, and the
+    `provider_run-...json` `RunResult` (schema unchanged). Failures are fail-safe: a manifest failure means nothing is called;
+    an evidence-write or redaction failure records `evidence_persist_failed`, **halts the meter** (no spending without
+    evidence) and attempts a minimal redacted fallback record; an interrupt keeps the backend ledger so far and still writes an
+    incomplete result. The backend ledger and the in-memory evaluation, including mutations, are never rolled back.
+    **Authorization:** the plan step prints the plan and a 12-hex code (sha256 of the exact plan and the UTC date), reads no
+    key and calls nothing; the run needs `--authorize <code>`. Every guard (CI, dirty git tree, stale or missing prices,
+    cap above the hard $5 constant or below one request, non-official base URL) runs before the key is read. The label
+    `provider_run` is given only to the real client factory.
+  - **Later:** M3 uses one database transaction per trial.
 
 ### 3.10 RAG (M2)
 About 10–20 synthetic policy documents, split into chunks by heading, embedded once, and cached on disk by
@@ -391,7 +418,8 @@ retrieval spans record the query, chunk ids, and scores. **No vector DB:** about
 | Vector search | numpy cosine | Vector DB | Tiny corpus; add pgvector only if needed |
 | Storage | JSON (M1) → PostgreSQL (M3) | Postgres from day 1 | Get evaluation right before schema design |
 | Packaging | uv, one distribution, two packages | pip/poetry, multiple repos | Fast, lockfile, single test run; boundary enforced by a test |
-| Model | Chosen at M1.8 from measured cost | Committing to a model now | Cost and availability must be verified with real token counts |
+| Model | `claude-haiku-5-5` for v1 at effort `low` (chosen 2026-12-10 from the provider's pricing and model pages: $0.10 / $0.50 per MTok, current model) | Larger models for the first live run | Cheapest current model suits a 2-tool support agent; measured smoke cost replaces estimates |
+| Version files | TOML via `tomllib` | YAML | No new dependency |
 
 ## 5. PostgreSQL notes (filled in at M3)
 

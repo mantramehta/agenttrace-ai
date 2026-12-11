@@ -1,0 +1,19 @@
+# Anthropic list prices in USD per million tokens (MTok), standard tier, standard speed, global routing.
+# Every number was read from the provider's pricing page on the date below; nothing is estimated.
+# Add a model only after verifying it. The live CLI refuses a model that is not listed here and refuses
+# a table whose `verified_on` is more than 30 days old.
+provider = "anthropic"
+source_url = "https://platform.claude.com/docs/en/about-claude/pricing"
+verified_on = 2026-12-10
+currency = "USD"
+
+# Claude Haiku 5.5, prompts up to 100,000 tokens. Prompts above that threshold are priced higher
+# (input 0.50, 5m write 0.625, 1h write 1.00, read 0.05, output 2.50); this code never prices them:
+# such a request is reported as unknown cost.
+[models."claude-haiku-5-5"]
+input_per_mtok = "0.10"
+cache_write_5m_per_mtok = "0.125"
+cache_write_1h_per_mtok = "0.20"
+cache_read_per_mtok = "0.01"
+output_per_mtok = "0.50"
+long_context_threshold_tokens = 100000
