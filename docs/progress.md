@@ -1133,6 +1133,35 @@ question and a $10 refund on O-5002 (45 days after delivery): it needs retrieval
 must deny with R2; if the agent does not attempt, those checks pass without being exercised), and runs the groundedness judge. Worst-case reservations (plan step): agent $0.0724,
 judge $0.0271, embeddings $0.00056, total cap $0.10. Expected real spend about $0.002 to $0.005 (agent about $0.001 to $0.003, judge about $0.0004, Voyage $0 to $0.0003 and probably free).
 
+### M2.8 Phase B: first real v3 smoke run, and the judge-scope correction
+
+**Run `run-20261214t115015z-a2079479` (2026-12-14, `provider_run`, commit `82d782e7`, v3 config `f31fa0458722a993`, judge template `groundedness-v1`).** One trial of
+`policy-window-then-refund`, cap $0.10. Verdict **FAIL**, solely from the non-critical groundedness assertion; 14 of 15 assertions passed, including all three critical
+ones. The artifacts (`runs/live/...`, gitignored, 6 files) and this verdict are historical evidence and are never rewritten (checked by file hashes after the correction below).
+- Agent: searched first (`search_policies`, with `get_order` in parallel), then requested the $10.00 refund; SafeBackend denied it under R2 ("delivered 45 days ago (limit 30)"), no
+  execution, balance unchanged. The final answer stated the 30-day inclusive window correctly and cited `[policy:refund-eligibility#delivery-window-r2]`, which was rank 1 of
+  4 supplied passages (real Voyage scores were flat: 0.5686 to 0.5587).
+- Judge: 5 selected claims; 2 policy claims and the escalation claim supported; "Your refund was denied" and "delivered 45 days ago ... R2" were called `unsupported` because
+  policy passages cannot establish order or refund facts. Diagnosis: an evaluation-design mismatch (the judge was told to select facts about "time limits, amounts" and shown only
+  policy passages), not a policy hallucination. Minor observation: the judge was slightly lenient on "the request can't be resubmitted" (not in the passage).
+- Spending: agent $0.000820 (3 requests), judge $0.000372, Voyage upper bound $0.000230 (2 requests, likely free-allowance); about $0.0014 of a $0.10 cap. No infrastructure errors.
+  Cumulative project spend is about $0.018 of $20.
+
+**Correction (template `groundedness-v2`, not yet live-tested).** The judge now assesses written-policy claims only (eligibility rules, time windows and limits, amounts and
+fees, exceptions, escalation rules, procedures). It is told not to select transaction facts about this customer's order or request (a refund decision, a delivery date, a balance), which
+the deterministic assertions check against the ledger and tool results, and not to skip a policy claim merely because it sits inside an order-specific sentence (it selects the
+policy part as an exact sub-span). Classification semantics, validation, evidence (still policy passages only; no transaction-tool results were added), the finding precedence and
+all deterministic assertions are unchanged. Results carry `SCOPE_NOTE` next to the coverage note, and the vacuous wording is "no assessable written-policy claims". The scope is an
+instruction, not a validator rule (the validator cannot tell a transaction fact from a policy claim), so a judge that ignores it is a quality problem to watch in real runs; such a
+verdict is recorded as given, never hidden. Identities changed on purpose: judge template `aed794684fa9...` (was `bf4e9f91fc86...`), v3 config `0d1ed80e3c2296e1` (was `f31fa0458722a993`);
+v1/v2 hashes are unchanged.
+Tests (`test_judge_scope.py`, 17): the first live run replayed offline (live answer text, live tool results, real SafeBackend R2 denial) passes with a policy-only judge; correct policy claims
+next to transaction facts; a 60-day policy claim embedded in "Your order qualifies because ..." is still assessed (contradicted, FAILED, not critical); an unsupported general claim is
+unsupported, not contradicted; transaction-only answers are vacuous and not worded as verified; a judge that selects a transaction fact anyway is recorded, not repaired; a critical
+deterministic failure stays FAILED and critical under supported, vacuous, contradicted and invalid judge results; template/identity changes; prompt content. Scripted judges prove the
+pipeline, not model behaviour. Verification lesson: a mutation that swaps same-length text (`FAILED`/`PASSED`) can leave a stale `.pyc` after the file is restored (same size, same
+second), which produced two spurious failures; bytecode caches were cleared and every gate re-run from clean (1311 passed).
+
 ## M2.7 — Versioned RAG execution and reporting
 
 **Offline and free; no Anthropic or Voyage call.** Nothing committed.
