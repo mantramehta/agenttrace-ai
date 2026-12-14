@@ -33,6 +33,7 @@ def _no_network_and_no_real_key(request: pytest.FixtureRequest, monkeypatch: pyt
         yield
         return
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("VOYAGE_API_KEY", raising=False)  # M2.7: the embedding key, too
     monkeypatch.setattr(socket.socket, "connect", _guard(socket.socket.connect))
     monkeypatch.setattr(socket.socket, "connect_ex", _guard(socket.socket.connect_ex))
     yield

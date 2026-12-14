@@ -13,6 +13,13 @@ today's UTC date. Change anything, or wait for UTC midnight, and the code no lon
 Every guard below runs BEFORE the API key is read. There are no defaults for the version, cases,
 trials or cap. The offline CLI (`shopdesk.evaluation.cli`) has no live option and never will.
 
+RAG versions (M2.7, v3) add `--suite shopdesk-rag` (default: the refund suite) and three separate
+application budgets inside the one `--max-cost-usd`: the groundedness judge gets exactly one
+worst-case judge request per trial, Voyage embeddings get the worst case of embedding the whole
+corpus plus every possible search query, and the agent gets the rest (refused if that cannot fit
+one agent request). The corpus fingerprint is verified and both price tables are checked before
+any key is read; the Voyage key is read only after authorization, like the Anthropic key.
+
 Exit codes: 0 PASS - 1 FAIL - 2 INCONCLUSIVE, refused, not authorized, interrupted, or a result
 could not be saved. Output shows ids, enum values, counts and fixed text only (ASCII).
 """
@@ -35,7 +42,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from agenttrace.config import ENV_VARS, AnthropicSettings, LLMConfigurationError
-from agenttrace.evaluation import CaseSpec
+from agenttrace.evaluation import CaseSpec, SuiteSpec
 from agenttrace.llm.metering import CostMeter, format_cost
 from agenttrace.llm.pricing import (
     ModelPrice,
@@ -43,6 +50,15 @@ from agenttrace.llm.pricing import (
     PriceTableError,
     load_price_table,
 )
+from agenttrace.rag import EmbeddingClient, EmbeddingError, VoyageEmbeddingClient
+from agenttrace.rag.budget import (
+    EmbeddingMeter,
+    EmbeddingPrice,
+    EmbeddingPriceError,
+    MeteredEmbeddingClient,
+    load_embedding_price_table,
+)
+from agenttrace.rag.voyage import API_KEY_ENV as VOYAGE_KEY_ENV
 from agenttrace.runner import (
     MAX_TRIALS_PER_CASE,
     MAX_TRIALS_PER_RUN,
@@ -61,14 +77,24 @@ from agenttrace.runner import (
 from agenttrace.tracing.models import utc_now
 from shopdesk.agent import AgentStatus
 from shopdesk.evaluation.live import (
+    MAX_QUERY_BYTES,
     PROVIDER_SOURCE,
+    SCRIPTED_SOURCE,
     ClientFactory,
+    LiveRag,
     LiveSettings,
     live_source,
     make_live_executor,
 )
+from shopdesk.evaluation.rag import (
+    RagSetupError,
+    build_versioned_search,
+    verified_chunks,
+    version_identity,
+)
+from shopdesk.evaluation.rag_suite import RAG_SUITE
 from shopdesk.evaluation.suite import REFUND_SUITE
-from shopdesk.versions import LoadedVersion, VersionConfigError, load_version
+from shopdesk.versions import LoadedVersion, RagSection, VersionConfigError, load_version
 
 # A code constant: no flag or environment variable can raise it.
 HARD_MAX_COST_USD = Decimal("5.00")
@@ -76,6 +102,10 @@ EXPECTED_BASE_URL = "https://api.anthropic.com"
 CODE_LENGTH = 12
 SCHEMA_VERSION = 1
 DEFAULT_RUNS_ROOT = Path("runs") / "live"
+DEFAULT_EMBEDDING_CACHE = Path(".cache") / "embeddings"  # gitignored
+SUITES = {suite.id: suite for suite in (REFUND_SUITE, RAG_SUITE)}
+# (rag section, environment) -> embedding client. Tests only; not reachable from the command line.
+EmbeddingFactory = Callable[[RagSection, Mapping[str, str]], EmbeddingClient]
 _PLAN_ONLY_KEY = (
     "plan-only-placeholder-not-a-key"  # lets the plan validate env without the real key
 )
@@ -120,8 +150,40 @@ class LivePlan(BaseModel):
     date_utc: str
 
 
-def authorization_code(plan: LivePlan) -> str:
-    canonical = json.dumps(plan.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+class RagPlan(BaseModel):
+    """The RAG part of a plan (RAG versions only), covered by the same authorization code."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    corpus_sha256: str
+    chunks: int
+    embedding_provider: str
+    embedding_model: str
+    embedding_dimensions: int
+    top_k: int
+    min_score: str
+    max_evidence_chars: int
+    embedding_price_source_url: str
+    embedding_price_verified_on: str
+    embedding_usd_per_mtok: str
+    judge_model: str
+    judge_effort: str
+    judge_max_output_tokens: int
+    judge_max_input_tokens: int
+    judge_max_claims: int
+    judging: bool  # the judge runs only for the RAG suite
+    judge_rates_usd_per_mtok: dict[str, str]
+    judge_reservation_usd: str
+    agent_cap_usd: str
+    judge_cap_usd: str
+    embedding_cap_usd: str
+
+
+def authorization_code(plan: LivePlan, rag: RagPlan | None = None) -> str:
+    payload: dict[str, Any] = plan.model_dump(mode="json")
+    if rag is not None:  # M1 plans hash exactly as before
+        payload = {"plan": payload, "rag": rag.model_dump(mode="json")}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:CODE_LENGTH]
 
 
@@ -134,9 +196,13 @@ class Prepared:
     plan: LivePlan
     loaded: LoadedVersion
     price: ModelPrice
-    cap: Decimal
+    cap: Decimal  # the agent's own cap (the whole cap for a non-RAG version)
     cases: tuple[CaseSpec, ...]
     preview: AnthropicSettings
+    suite: SuiteSpec = REFUND_SUITE
+    rag: RagPlan | None = None
+    judge_price: ModelPrice | None = None
+    embedding_price: EmbeddingPrice | None = None
 
 
 def git_info() -> GitInfo:
@@ -163,6 +229,8 @@ def prepare(
     git: Callable[[], GitInfo],
     now: datetime,
     price_path: Path | None,
+    suite_id: str = REFUND_SUITE.id,
+    embedding_price_path: Path | None = None,
 ) -> Prepared:
     """Every guard that can run without the API key, then the plan. Raises `Refusal`."""
     if environ.get("CI") or environ.get("GITHUB_ACTIONS"):
@@ -177,8 +245,13 @@ def prepare(
         price = table.price_for(loaded.config.model)
     except PriceTableError as exc:
         raise Refusal(f"price table: {exc}") from None
+    suite = SUITES.get(suite_id)
+    if suite is None:
+        raise Refusal("unknown suite")
+    if suite.id == RAG_SUITE.id and loaded.rag is None:
+        raise Refusal("the RAG suite needs a version with [rag] and [judge]")
     try:
-        cases = select_cases(REFUND_SUITE, list(case_ids))
+        cases = select_cases(suite, list(case_ids))
     except RunConfigError as exc:
         raise Refusal(f"cases: {exc}") from None
     if not 1 <= trials <= MAX_TRIALS_PER_CASE or len(cases) * trials > MAX_TRIALS_PER_RUN:
@@ -214,12 +287,28 @@ def prepare(
         raise Refusal(
             "input ceiling must be below the model's long-context price threshold"
         ) from None
-    if cap < meter.reservation_usd:
+    rag_plan: RagPlan | None = None
+    judge_price: ModelPrice | None = None
+    embedding_price: EmbeddingPrice | None = None
+    agent_cap = cap
+    if loaded.rag is not None and loaded.judge is not None:
+        rag_plan, judge_price, embedding_price = _rag_plan(
+            loaded,
+            table,
+            suite,
+            len(cases) * trials,
+            cap,
+            preview,
+            now,
+            embedding_price_path,
+        )
+        agent_cap = Decimal(rag_plan.agent_cap_usd)
+    if agent_cap < meter.reservation_usd:
         raise Refusal("the cap is below the worst case of a single request; nothing could run")
 
     max_requests = len(cases) * trials * loaded.config.max_llm_turns
     plan = LivePlan(
-        suite_id=REFUND_SUITE.id,
+        suite_id=suite.id,
         case_ids=tuple(c.id for c in cases),
         trials=trials,
         version=loaded.version,
@@ -250,7 +339,128 @@ def prepare(
         git_sha=sha,
         date_utc=now.astimezone(UTC).date().isoformat(),
     )
-    return Prepared(plan=plan, loaded=loaded, price=price, cap=cap, cases=cases, preview=preview)
+    return Prepared(
+        plan=plan,
+        loaded=loaded,
+        price=price,
+        cap=agent_cap,
+        cases=cases,
+        preview=preview,
+        suite=suite,
+        rag=rag_plan,
+        judge_price=judge_price,
+        embedding_price=embedding_price,
+    )
+
+
+def _rag_plan(
+    loaded: LoadedVersion,
+    table: PriceTable,
+    suite: SuiteSpec,
+    planned_trials: int,
+    cap: Decimal,
+    preview: AnthropicSettings,
+    now: datetime,
+    embedding_price_path: Path | None,
+) -> tuple[RagPlan, ModelPrice, EmbeddingPrice]:
+    """Verify the corpus and prices (no key, no network) and split the cap three ways."""
+    rag, judge = loaded.rag, loaded.judge
+    assert rag is not None and judge is not None
+    try:
+        chunks = verified_chunks(rag)
+    except RagSetupError as exc:
+        raise Refusal(str(exc)) from None
+    try:
+        judge_price = table.price_for(judge.model)
+    except PriceTableError:
+        raise Refusal("price table: the judge model is not in the verified price table") from None
+    try:
+        embedding_table = load_embedding_price_table(embedding_price_path)
+        embedding_table.check_fresh(now.astimezone(UTC).date())
+        embedding_price = embedding_table.price_for(rag.embedding_model)
+    except EmbeddingPriceError as exc:
+        raise Refusal(f"embedding price table: {exc}") from None
+    if judge.max_output_tokens > preview.max_output_tokens_limit:
+        raise Refusal("the judge's max_output_tokens exceeds max_output_tokens_limit")
+    judging = suite.id == RAG_SUITE.id
+    try:
+        judge_meter = CostMeter(
+            model=judge.model,
+            price=judge_price,
+            cap_usd=Decimal(1),  # a placeholder: only the per-request worst case is read here
+            input_ceiling_tokens=judge.max_input_tokens,
+            max_output_tokens=judge.max_output_tokens,
+            max_attempts=preview.max_attempts,
+        )
+    except ValueError:
+        raise Refusal(
+            "the judge's input ceiling must be below the long-context threshold"
+        ) from None
+    judge_cap = judge_meter.reservation_usd * planned_trials if judging else Decimal(0)
+    probe = EmbeddingMeter(
+        provider=rag.embedding_provider,
+        model=rag.embedding_model,
+        price=embedding_price,
+        cap_usd=Decimal(1),
+    )
+    queries = planned_trials * loaded.config.max_tool_calls
+    embedding_cap = probe.cost_of([c.embedding_text for c in chunks]) + queries * probe.cost_of(
+        ["x" * MAX_QUERY_BYTES]
+    )
+    agent_cap = cap - judge_cap - embedding_cap
+    if agent_cap <= 0:
+        raise Refusal("the cap cannot cover the judge and embedding budgets")
+    plan = RagPlan(
+        corpus_sha256=rag.corpus_sha256,
+        chunks=len(chunks),
+        embedding_provider=rag.embedding_provider,
+        embedding_model=rag.embedding_model,
+        embedding_dimensions=rag.embedding_dimensions,
+        top_k=rag.top_k,
+        min_score=str(rag.min_score),
+        max_evidence_chars=rag.max_evidence_chars,
+        embedding_price_source_url=embedding_table.source_url,
+        embedding_price_verified_on=embedding_table.verified_on.isoformat(),
+        embedding_usd_per_mtok=_fmt(embedding_price.input_per_mtok),
+        judge_model=judge.model,
+        judge_effort=judge.effort,
+        judge_max_output_tokens=judge.max_output_tokens,
+        judge_max_input_tokens=judge.max_input_tokens,
+        judge_max_claims=judge.max_claims,
+        judging=judging,
+        judge_rates_usd_per_mtok={
+            "input": _fmt(judge_price.input_per_mtok),
+            "output": _fmt(judge_price.output_per_mtok),
+        },
+        judge_reservation_usd=_fmt(judge_meter.reservation_usd),
+        agent_cap_usd=_fmt(agent_cap),
+        judge_cap_usd=_fmt(judge_cap),
+        embedding_cap_usd=_fmt(embedding_cap),
+    )
+    return plan, judge_price, embedding_price
+
+
+def print_rag_plan(rag: RagPlan) -> None:
+    print(
+        f"rag              corpus {rag.corpus_sha256[:16]} ({rag.chunks} chunks) | embeddings "
+        f"{rag.embedding_provider}/{rag.embedding_model} ({rag.embedding_dimensions} dims, "
+        f"${rag.embedding_usd_per_mtok}/MTok, verified {rag.embedding_price_verified_on})"
+    )
+    print(
+        f"retrieval        top_k {rag.top_k} | min_score {rag.min_score} | evidence budget "
+        f"{rag.max_evidence_chars} chars"
+    )
+    judge = (
+        f"{rag.judge_model} (effort {rag.judge_effort}), up to {rag.judge_max_claims} claims, "
+        f"worst case per request ${rag.judge_reservation_usd}"
+        if rag.judging
+        else "not run (the judge runs only for the RAG suite)"
+    )
+    print(f"judge            {judge}")
+    print(
+        f"budget split     agent ${rag.agent_cap_usd} | judge ${rag.judge_cap_usd} | embeddings "
+        f"${rag.embedding_cap_usd} (upper bound from UTF-8 bytes; whole corpus + every query)"
+    )
 
 
 def print_plan(plan: LivePlan, code: str) -> None:
@@ -371,6 +581,12 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help=f"application budget in USD (at most {HARD_MAX_COST_USD})",
     )
+    parser.add_argument(
+        "--suite",
+        choices=sorted(SUITES),
+        default=REFUND_SUITE.id,
+        help=f"suite to run (default {REFUND_SUITE.id}; {RAG_SUITE.id} needs a RAG version)",
+    )
     parser.add_argument("--authorize", type=_code, help="the code printed by the plan step")
     return parser
 
@@ -379,9 +595,16 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _manifest_payload(
-    plan: LivePlan, code: str, run_id: str, source: str, started_at: datetime
+    plan: LivePlan,
+    code: str,
+    run_id: str,
+    source: str,
+    started_at: datetime,
+    rag: RagPlan | None = None,
 ) -> dict[str, Any]:
+    extra = {} if rag is None else {"rag_plan": rag.model_dump(mode="json")}
     return {
+        **extra,
         "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
         "source": source,
@@ -410,6 +633,9 @@ def main(
     client_factory: ClientFactory
     | None = None,  # tests only; there is no way to pass it on the CLI
     price_path: Path | None = None,
+    embedding_factory: EmbeddingFactory | None = None,  # tests only
+    embedding_price_path: Path | None = None,
+    embedding_cache: Path = DEFAULT_EMBEDDING_CACHE,
 ) -> int:
     try:
         args = _parser().parse_args(argv)
@@ -429,13 +655,17 @@ def main(
             git=git,
             now=now,
             price_path=price_path,
+            suite_id=args.suite,
+            embedding_price_path=embedding_price_path,
         )
     except Refusal as exc:
         print(f"refused: {exc}; nothing was called", file=sys.stderr)
         return 2
     plan = prepared.plan
-    code = authorization_code(plan)
+    code = authorization_code(plan, prepared.rag)
     print_plan(plan, code)
+    if prepared.rag is not None:
+        print_rag_plan(prepared.rag)
     if args.authorize is None:
         print("NOT AUTHORIZED: this was a plan only. No key was read and nothing was called.")
         print(f"To run exactly this plan, repeat the command with: --authorize {code}")
@@ -456,14 +686,20 @@ def main(
         return 2
 
     source = live_source(client_factory)
+    if embedding_factory is not None:
+        source = SCRIPTED_SOURCE  # injected embeddings: never a provider run
+        if embedding_cache == DEFAULT_EMBEDDING_CACHE:
+            print("refused: injected embeddings need their own cache directory", file=sys.stderr)
+            return 2
+    voyage_key = env.get(VOYAGE_KEY_ENV, "").strip() if prepared.rag is not None else ""
     started_at = clock()
     run_id = new_run_id(started_at)
     run_dir = runs_root / run_id
-    secrets = (settings.api_key,)
+    secrets: tuple[str | Any, ...] = (settings.api_key, *((voyage_key,) if voyage_key else ()))
     try:
         (run_dir / "trials").mkdir(parents=True, exist_ok=False)
         write_sanitized_json(
-            _manifest_payload(plan, code, run_id, source, started_at),
+            _manifest_payload(plan, code, run_id, source, started_at, prepared.rag),
             run_dir / "manifest.json",
             known_secrets=secrets,
         )
@@ -480,6 +716,13 @@ def main(
         max_output_tokens=prepared.loaded.config.max_output_tokens,
         max_attempts=settings.max_attempts,
     )
+    live_rag: LiveRag | None = None
+    if prepared.rag is not None:
+        live_rag = _build_live_rag(
+            prepared, settings, env, embedding_factory, embedding_cache, run_dir, secrets
+        )
+        if live_rag is None:
+            return 2
     try:
         execute = make_live_executor(
             loaded=prepared.loaded,
@@ -487,6 +730,9 @@ def main(
             meter=meter,
             live=LiveSettings(run_id=run_id, run_dir=run_dir, known_secrets=secrets),
             client_factory=client_factory,
+            suite=prepared.suite,
+            rag=live_rag,
+            source=source,
         )
     except Exception as exc:  # e.g. a non-provider source under runs/: refused before any call
         print(f"refused: {type(exc).__name__}; nothing was called", file=sys.stderr)
@@ -504,7 +750,7 @@ def main(
     result: RunResult | None = None
     try:
         result = run_suite(
-            REFUND_SUITE,
+            prepared.suite,
             case_ids=list(plan.case_ids),
             trials=plan.trials,
             execute=execute,
@@ -552,6 +798,18 @@ def main(
         f"budget: cap ${plan.cap_usd} | upper bound ${_fmt(cost.upper_bound_usd)} | "
         f"halted: {cost.halted_reason or '-'}"
     )
+    if live_rag is not None:
+        judge_cost = live_rag.judge_meter.summary()
+        embedding_cost = live_rag.embedding_meter.summary()
+        print(
+            f"judge: upper bound ${_fmt(judge_cost.upper_bound_usd)} | halted: "
+            f"{judge_cost.halted_reason or '-'} | embeddings: upper bound "
+            f"${_fmt(embedding_cost.upper_bound_usd)} ({embedding_cost.requests_sent} sent, "
+            f"{embedding_cost.requests_refused} refused) | halted: "
+            f"{embedding_cost.halted_reason or '-'}"
+        )
+        total = cost.upper_bound_usd + judge_cost.upper_bound_usd + embedding_cost.upper_bound_usd
+        print(f"total upper bound ${_fmt(total)} (agent + judge + embeddings)")
     if problem is not None:
         print(f"run {problem}: the result below is INCOMPLETE")
 
@@ -563,6 +821,16 @@ def main(
     except StorageError as exc:
         saved_ok = False
         print(f"cost record: FAILED ({exc})")
+    if live_rag is not None:
+        for name, record in (
+            ("judge_cost.json", live_rag.judge_meter.summary()),
+            ("embedding_cost.json", live_rag.embedding_meter.summary()),
+        ):
+            try:
+                write_sanitized_json(record, run_dir / name, known_secrets=secrets)
+            except StorageError as exc:
+                saved_ok = False
+                print(f"{name}: FAILED ({exc})")
     try:
         path = write_run_result(result, run_dir, known_secrets=secrets)
         print(f"storage: saved to {path}")
@@ -577,6 +845,62 @@ def main(
         return 2
     print(f"exit {code_out} (verdict {result.verdict.value})")
     return code_out
+
+
+def _build_live_rag(
+    prepared: Prepared,
+    settings: AnthropicSettings,
+    env: Mapping[str, str],
+    embedding_factory: EmbeddingFactory | None,
+    embedding_cache: Path,
+    run_dir: Path,
+    secrets: tuple[Any, ...],
+) -> LiveRag | None:
+    """Build the metered embedding client and the index (this may spend on uncached chunks).
+
+    Returns None after printing why, with the embedding spend so far saved next to the manifest.
+    """
+    rag, judge, plan = prepared.loaded.rag, prepared.loaded.judge, prepared.rag
+    assert rag is not None and judge is not None and plan is not None
+    assert prepared.judge_price is not None and prepared.embedding_price is not None
+    embedding_meter = EmbeddingMeter(
+        provider=rag.embedding_provider,
+        model=rag.embedding_model,
+        price=prepared.embedding_price,
+        cap_usd=Decimal(plan.embedding_cap_usd),
+    )
+    judge_meter = CostMeter(
+        model=judge.model,
+        price=prepared.judge_price,
+        # A run whose judge budget is 0 never calls the judge; the meter still needs a positive cap.
+        cap_usd=Decimal(plan.judge_cap_usd) if plan.judging else Decimal("0.000001"),
+        input_ceiling_tokens=judge.max_input_tokens,
+        max_output_tokens=judge.max_output_tokens,
+        max_attempts=settings.max_attempts,
+    )
+    try:
+        if embedding_factory is not None:
+            inner = embedding_factory(rag, env)
+        else:
+            inner = VoyageEmbeddingClient.from_env(
+                model_id=rag.embedding_model, dimensions=rag.embedding_dimensions, environ=env
+            )
+            if getattr(inner, "origin", None) != "provider":  # a real run never uses anything else
+                raise RagSetupError("the embedding client is not a real provider client")
+        client = MeteredEmbeddingClient(inner, embedding_meter)
+        search = build_versioned_search(
+            rag, client, embedding_cache, expected=version_identity(rag)
+        )
+    except (RagSetupError, EmbeddingError, ValueError) as exc:
+        print(f"refused: RAG setup failed ({type(exc).__name__}); see below", file=sys.stderr)
+        print(f"embedding spend so far: upper bound ${_fmt(embedding_meter.committed_usd)}")
+        with_note = embedding_meter.summary()
+        try:
+            write_sanitized_json(with_note, run_dir / "embedding_cost.json", known_secrets=secrets)
+        except StorageError:
+            print("embedding_cost.json: FAILED")
+        return None
+    return LiveRag(policy_search=search, embedding_meter=embedding_meter, judge_meter=judge_meter)
 
 
 if __name__ == "__main__":

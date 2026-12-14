@@ -4,8 +4,16 @@ Because the key is `Chunk.content_sha256`, an unchanged chunk is a hit even when
 version changed, and an edited chunk is a miss. A different model never reads another model's
 vectors (separate directory, and the identity is re-checked inside every entry).
 
-  <cache_dir>/<provider>/<model>/d<dimensions>/<content_sha256>.json
-      = {schema_version, provider, model_id, dimensions, input_type, content_sha256, vector}
+  <cache_dir>/<provider>/<model>/d<dimensions>/<content_sha256>.json          (real provider)
+  <cache_dir>/unverified/<provider>/<model>/d<dimensions>/<content_sha256>.json  (anything else)
+      = {schema_version, origin, provider, model_id, dimensions, input_type, content_sha256, vector}
+
+Origin: a client is a real provider only if it declares `origin = "provider"` (only
+`VoyageEmbeddingClient` does). Every other client, whatever provider name it claims, is
+"unverified": its entries live under `unverified/`, carry that origin, and are never read by a
+provider client (or the reverse). A label alone therefore cannot turn fake vectors into real ones.
+The origin is declared by code, not proven cryptographically: a file written by hand into the
+provider area is still trusted if it validates.
 
 Only chunk (document) embeddings are cached; query embeddings are never stored, and every entry
 says `input_type = "document"`. Provider, model and dimensions are in the directory path, so
@@ -35,10 +43,17 @@ from agenttrace.rag.embeddings import (
 from agenttrace.rag.models import Chunk
 from agenttrace.runner.storage import atomic_write_text
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+UNVERIFIED = "unverified"
+PROVIDER = "provider"
 INPUT_TYPE = "document"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def origin_of(client: EmbeddingClient) -> str:
+    """The origin: "provider" only if the client declares it (the Voyage adapter)."""
+    return PROVIDER if getattr(client, "origin", None) == PROVIDER else UNVERIFIED
 
 
 def _safe(text: str) -> str:
@@ -50,6 +65,7 @@ class _Entry(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     schema_version: int
+    origin: str
     provider: str
     model_id: str
     dimensions: int
@@ -71,7 +87,9 @@ class EmbeddingResult:
 class EmbeddingCache:
     def __init__(self, directory: Path, client: EmbeddingClient) -> None:
         self._client = client
-        self._dir = directory.joinpath(
+        self._origin = origin_of(client)
+        root = directory if self._origin == PROVIDER else directory / UNVERIFIED
+        self._dir = root.joinpath(
             _safe(client.provider), _safe(client.model_id), f"d{client.dimensions}"
         )
 
@@ -92,6 +110,7 @@ class EmbeddingCache:
             raise ValueError("cache entry is unreadable or invalid") from None
         if (
             entry.schema_version != SCHEMA_VERSION
+            or entry.origin != self._origin
             or entry.provider != self._client.provider
             or entry.model_id != self._client.model_id
             or entry.dimensions != self._client.dimensions
@@ -105,6 +124,7 @@ class EmbeddingCache:
         checked = validate_vector(list(vector), self._client.dimensions)
         entry = _Entry(
             schema_version=SCHEMA_VERSION,
+            origin=self._origin,
             provider=self._client.provider,
             model_id=self._client.model_id,
             dimensions=self._client.dimensions,

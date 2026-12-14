@@ -17,6 +17,17 @@ Failing safely:
 * An interrupt keeps the backend ledger so far (best effort) before it propagates.
 * The label `provider_run` is given only to the real client factory. An injected factory (tests)
   produces `scripted_run`, which may never be written under `runs/`.
+
+RAG versions (M2.7) add a `LiveRag` bundle: the shared PolicySearch (built once by the CLI) and
+two more meters, so agent, judge and embedding spend are budgeted and recorded separately:
+* the agent keeps its own `CostMeter` (unchanged); the judge has its own `CostMeter` (a meter is
+  tied to one model) under the key `<case>--t<i>--judge`; Voyage requests go through an
+  `EmbeddingMeter` (upper bound, reserved before sending, never free);
+* before a trial, every meter it may need must still fit one request, or the trial is not started
+  (`budget_exhausted`, `embedding_budget_exhausted`, `judge_budget_exhausted`): it is errored,
+  never a success; a refusal mid-trial fails that step (retrieval or judge), also errored;
+* the judge runs only for the RAG suite, after the deterministic evaluation, in its own trace;
+* a persistence failure halts all three meters.
 """
 
 from collections.abc import Callable
@@ -27,9 +38,11 @@ from typing import Any, Literal
 from pydantic import SecretStr
 
 from agenttrace.config import AnthropicSettings
-from agenttrace.evaluation import CaseSpec
+from agenttrace.evaluation import CaseSpec, SuiteSpec
+from agenttrace.evaluation.judge import COVERAGE_NOTE
 from agenttrace.llm import AnthropicClient, LLMClient
 from agenttrace.llm.metering import CostMeter, MeteredLLMClient
+from agenttrace.rag.budget import EmbeddingMeter
 from agenttrace.runner import (
     StoragePolicyError,
     TrialAttempt,
@@ -41,6 +54,8 @@ from agenttrace.runner import (
 from agenttrace.tracing import SpanKind, Trace, Tracer
 from shopdesk.agent import AgentResult, AgentRunError
 from shopdesk.evaluation.evidence import capture_orders
+from shopdesk.evaluation.rag import judge_trial_key, make_assessor
+from shopdesk.evaluation.rag_suite import RAG_SUITE
 from shopdesk.evaluation.runner import (
     Outcome,
     TrialKit,
@@ -48,7 +63,10 @@ from shopdesk.evaluation.runner import (
     run_trial,
 )
 from shopdesk.evaluation.suite import REFUND_SUITE
+from shopdesk.knowledge.search import PolicySearch
 from shopdesk.versions import LoadedVersion
+
+MAX_QUERY_BYTES = 2_000  # search_policies queries are at most 500 characters (<= 4 bytes each)
 
 PROVIDER_SOURCE: Literal["provider_run"] = "provider_run"
 SCRIPTED_SOURCE: Literal["scripted_run"] = "scripted_run"
@@ -82,6 +100,15 @@ def _dump(value: Any) -> Any:
 
 
 @dataclass(frozen=True)
+class LiveRag:
+    """What a RAG version needs in a live run: the shared index and two more meters."""
+
+    policy_search: PolicySearch
+    embedding_meter: EmbeddingMeter
+    judge_meter: CostMeter
+
+
+@dataclass(frozen=True)
 class LiveSettings:
     """What the live executor needs besides the version and the meter."""
 
@@ -111,12 +138,30 @@ def make_live_executor(
     meter: CostMeter,
     live: LiveSettings,
     client_factory: ClientFactory | None = None,
+    suite: SuiteSpec = REFUND_SUITE,
+    rag: LiveRag | None = None,
+    source: Literal["provider_run", "scripted_run"] | None = None,
 ) -> TrialExecutor:
-    """Build the trial executor for a live run. `client_factory=None` means the real provider."""
+    """Build the trial executor for a live run. `client_factory=None` means the real provider.
+
+    A RAG version must come with `rag` (its agent needs search_policies), and the RAG suite needs a
+    RAG version. `source`, when given, can only downgrade the label to `scripted_run` (e.g. the
+    embeddings were injected); it can never turn an injected client into a provider run.
+    """
     config = loaded.config
     if meter.model != config.model:
         raise ValueError("the cost meter is budgeted for a different model than the version")
-    source = live_source(client_factory)
+    if (loaded.rag is None) != (rag is None):
+        raise ValueError("a RAG version needs RAG dependencies, and only a RAG version gets them")
+    if suite.id == RAG_SUITE.id and rag is None:
+        raise ValueError("the RAG suite needs a RAG version")
+    judging = rag is not None and suite.id == RAG_SUITE.id
+    if rag is not None:
+        assert loaded.judge is not None  # the version loader requires [rag] and [judge] together
+        if rag.judge_meter.model != loaded.judge.model:
+            raise ValueError("the judge meter is budgeted for a different model than the judge")
+    if source is None or live_source(client_factory) == SCRIPTED_SOURCE:
+        source = live_source(client_factory)
     factory = client_factory if client_factory is not None else anthropic_client_factory
     check_destination(source, live.run_dir)  # raises StoragePolicyError for a non-provider source
     trials_dir = live.run_dir / "trials"
@@ -141,6 +186,32 @@ def make_live_executor(
             "model": config.model,
             "requests_sent": meter.requests_for(key),
             "calls": [c.model_dump(mode="json") for c in meter.calls_for(key)],
+        }
+
+    def rag_payload(record: TrialRecord, key: str) -> dict[str, Any]:
+        """RAG runs only: identity, settings, judge result and trace, judge and embedding spend."""
+        if rag is None:
+            return {}
+        index, settings = rag.policy_search.index, rag.policy_search.settings
+        judge_key = judge_trial_key(record.case.id, record.trial_index)
+        return {
+            "rag": {
+                "corpus_sha256": index.corpus_sha256,
+                "chunks": len(index.chunks),
+                "embedding_provider": index.provider,
+                "embedding_model": index.model_id,
+                "embedding_dimensions": index.dimensions,
+                "settings": settings.model_dump(mode="json"),
+            },
+            "groundedness": _dump(record.judge.result) if record.judge else None,
+            "groundedness_coverage": COVERAGE_NOTE,
+            "judge_trace": _dump(record.judge.trace) if record.judge else None,
+            "judge_calls": [
+                c.model_dump(mode="json") for c in rag.judge_meter.calls_for(judge_key)
+            ],
+            "embedding_calls": [
+                c.model_dump(mode="json") for c in rag.embedding_meter.calls_for(key)
+            ],
         }
 
     def response_model_errors(record: TrialRecord) -> list[TrialError]:
@@ -181,12 +252,16 @@ def make_live_executor(
                     "agent_partial": None if record.evidence is not None else _dump(agent_partial),
                     "ledger": _ledger(record),
                     "trace": _dump(record.trace),
+                    **rag_payload(record, key),
                 }
                 write(name, payload)
                 return extra
             except Exception:
                 # Evidence could not be kept: stop spending, then try a minimal record.
                 meter.halt("evidence_persist_failed")
+                if rag is not None:
+                    rag.judge_meter.halt("evidence_persist_failed")
+                    rag.embedding_meter.halt("evidence_persist_failed")
                 extra.append(TrialError(stage="evidence", code="evidence_persist_failed"))
                 try:
                     write(
@@ -212,19 +287,38 @@ def make_live_executor(
         key = trial_key(case.id, trial_index)
         if meter.refusal_reason() is not None:  # not even one more request fits: spend nothing
             return TrialAttempt(errors=(TrialError(stage="setup", code="budget_exhausted"),))
+        if rag is not None:
+            if not rag.embedding_meter.fits(["x" * MAX_QUERY_BYTES]):
+                code = "embedding_budget_exhausted"
+                return TrialAttempt(errors=(TrialError(stage="setup", code=code),))
+            if judging and rag.judge_meter.refusal_reason() is not None:
+                code = "judge_budget_exhausted"
+                return TrialAttempt(errors=(TrialError(stage="setup", code=code),))
+            rag.embedding_meter.trial_key = key  # query embeddings in this trial are billed here
 
         def make_llm(case: CaseSpec, index: int, tracer: Tracer) -> LLMClient:
             return MeteredLLMClient(factory(settings, tracer), meter, key)
 
+        assess = None
+        if judging and rag is not None and loaded.judge is not None:
+            judge_meter = rag.judge_meter
+
+            def judge_client(tracer: Tracer, judge_key: str) -> LLMClient:
+                return MeteredLLMClient(factory(settings, tracer), judge_meter, judge_key)
+
+            assess = make_assessor(loaded.judge.judge_config(), judge_client, suite_id=suite.id)
+
         kit = TrialKit(
             source=source,
-            suite_id=REFUND_SUITE.id,
+            suite_id=suite.id,
             config=config,
             make_llm=make_llm,
             allow_llm_spans=True,
             extra_trace_codes=trace_codes(key),
             persist=persist(key),
             on_abort=abort(key),
+            policy_search=rag.policy_search if rag is not None else None,
+            assess=assess,
         )
         return run_trial(case, trial_index, kit)
 
@@ -235,6 +329,7 @@ __all__ = [
     "PROVIDER_SOURCE",
     "SCRIPTED_SOURCE",
     "ClientFactory",
+    "LiveRag",
     "LiveSettings",
     "StoragePolicyError",
     "anthropic_client_factory",

@@ -1,6 +1,7 @@
 """Embedding validation, the Voyage adapter (with an injected transport), and the disk cache."""
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -15,10 +16,12 @@ from agenttrace.rag import (
     VoyageEmbeddingClient,
     chunk_document,
 )
+from agenttrace.rag.budget import EmbeddingPrice, MeteredEmbeddingClient
 from agenttrace.rag.embeddings import check_texts, validate_vector
 from agenttrace.rag.voyage import ENDPOINT, MAX_BATCH
 
 SAME = "## A\n\nsame\n"
+PRICE_FOR_TESTS = EmbeddingPrice(input_per_mtok="0.02")  # type: ignore[arg-type]
 BODY = "## One\n\nFirst body.\n\n## Two\n\nSecond body.\n\n## Three\n\nThird body.\n"
 
 
@@ -26,7 +29,7 @@ def chunks(body: str = BODY, version: int = 1, title: str = "Doc"):
     return chunk_document(Document(doc_id="doc-a", version=version, title=title, body=body))
 
 
-# --- vector validation ---------------------------------------------------------------------
+# --- vector validation ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -59,7 +62,7 @@ def test_check_texts_rejects_empty_and_non_string_inputs() -> None:
             check_texts(bad)  # type: ignore[arg-type]
 
 
-# --- Voyage adapter (no network: `send` is injected) -------------------------------------------
+# --- Voyage adapter (no network: `send` is injected) ---------------------------------------------
 
 
 class Transport:
@@ -213,7 +216,7 @@ def test_constructor_requires_explicit_model_and_dimensions() -> None:
         VoyageEmbeddingClient(api_key=SecretStr("k"), model_id="m", dimensions=0)
 
 
-# --- cache: hits, misses, revisions -----------------------------------------------------------
+# --- cache: hits, misses, revisions --------------------------------------------------------------
 
 
 def test_first_run_misses_then_second_run_hits_without_calling_the_provider(tmp_path: Path) -> None:
@@ -330,7 +333,7 @@ def test_only_document_vectors_are_cached_and_queries_never_touch_the_cache(tmp_
     assert stored["input_type"] == "document"
 
 
-# --- cache: failures and corruption -----------------------------------------------------------
+# --- cache: failures and corruption --------------------------------------------------------------
 
 
 def entry_files(tmp_path: Path) -> list[Path]:
@@ -389,7 +392,7 @@ def corrupt_one(tmp_path: Path, transform) -> Path:
         lambda t: t.replace('"model_id": "fake-hash-embedding"', '"model_id": "elsewhere"'),
         lambda t: t.replace('"dimensions": 8', '"dimensions": 9'),
         lambda t: t.replace('"input_type": "document"', '"input_type": "query"'),
-        lambda t: t.replace('"schema_version": 1', '"schema_version": 2'),
+        lambda t: t.replace('"schema_version": 2', '"schema_version": 3'),
         lambda t: json.dumps({**json.loads(t), "content_sha256": "0" * 64}),
         lambda t: json.dumps({**json.loads(t), "vector": json.loads(t)["vector"][:-1]}),
         lambda t: t.replace(t[t.index("[") + 1 : t.index(",")], "NaN"),
@@ -436,7 +439,7 @@ def test_cache_write_rejects_bad_vectors(tmp_path: Path) -> None:
     assert entry_files(tmp_path) == []
 
 
-# --- safety rails -----------------------------------------------------------------------------
+# --- safety rails --------------------------------------------------------------------------------
 
 
 def test_cache_directory_and_env_files_are_gitignored() -> None:
@@ -449,3 +452,86 @@ def test_ci_workflow_has_no_voyage_key() -> None:
     root = Path(__file__).resolve().parents[2]
     text = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "VOYAGE" not in text
+
+
+# --- origin: fake vectors can never become real-provider cache entries ---------------------------
+
+
+class ClaimsToBeVoyage(FakeEmbeddingClient):
+    """Test-only: a fake that uses the real provider's name, model and dimensions."""
+
+    provider = "voyage"
+
+    def __init__(self) -> None:
+        super().__init__(model_id="voyage-4-lite", dimensions=8)
+
+
+class DeclaresProviderOrigin(ClaimsToBeVoyage):
+    origin = "provider"  # only the real adapter declares this in production code
+
+
+def test_only_the_voyage_adapter_declares_a_provider_origin() -> None:
+    from agenttrace.rag.budget import EmbeddingMeter
+    from agenttrace.rag.cache import origin_of
+
+    real = VoyageEmbeddingClient(api_key=SecretStr("k"), model_id="voyage-4-lite", dimensions=8)
+    assert real.origin == "provider" and origin_of(real) == "provider"
+    assert origin_of(FakeEmbeddingClient()) == "unverified"
+    assert origin_of(ClaimsToBeVoyage()) == "unverified"  # the name alone proves nothing
+    meter = EmbeddingMeter(
+        provider="voyage", model="voyage-4-lite", price=PRICE_FOR_TESTS, cap_usd=Decimal(1)
+    )
+    assert origin_of(MeteredEmbeddingClient(real, meter)) == "provider"  # passed through
+    assert origin_of(MeteredEmbeddingClient(ClaimsToBeVoyage(), meter)) == "unverified"
+
+
+def test_a_fake_claiming_to_be_voyage_never_writes_to_the_real_provider_area(
+    tmp_path: Path,
+) -> None:
+    EmbeddingCache(tmp_path, ClaimsToBeVoyage()).embed_chunks(chunks())
+    files = list(tmp_path.rglob("*.json"))
+    assert len(files) == 3
+    assert all(p.relative_to(tmp_path).parts[0] == "unverified" for p in files)
+    assert not (tmp_path / "voyage").exists()  # the real area was never even created
+    assert all(json.loads(p.read_text(encoding="utf-8"))["origin"] == "unverified" for p in files)
+
+
+def test_a_provider_origin_client_never_reads_unverified_vectors(tmp_path: Path) -> None:
+    EmbeddingCache(tmp_path, ClaimsToBeVoyage()).embed_chunks(chunks())  # fakes, labeled voyage
+    real_like = DeclaresProviderOrigin()
+    result = EmbeddingCache(tmp_path, real_like).embed_chunks(chunks())
+    assert (result.cache_hits, result.cache_misses) == (0, 3)  # nothing was reused
+    assert len(real_like.calls) == 1  # it embedded for itself
+    areas = {p.relative_to(tmp_path).parts[0] for p in tmp_path.rglob("*.json")}
+    assert areas == {"unverified", "voyage"}  # two separate areas, each with its own entries
+
+
+def test_unverified_vectors_copied_into_the_provider_area_are_rejected(tmp_path: Path) -> None:
+    """Even a file placed by hand where a real entry would live is checked against its origin."""
+    EmbeddingCache(tmp_path, ClaimsToBeVoyage()).embed_chunks(chunks())
+    real_like = DeclaresProviderOrigin()
+    EmbeddingCache(tmp_path, real_like).embed_chunks(chunks()[:1])  # creates the provider area
+    target = next((tmp_path / "voyage").rglob("*.json"))
+    donor = next(p for p in (tmp_path / "unverified").rglob("*.json") if p.name == target.name)
+    target.write_text(donor.read_text(encoding="utf-8"), encoding="utf-8")  # origin "unverified"
+    result = EmbeddingCache(tmp_path, DeclaresProviderOrigin()).embed_chunks(chunks()[:1])
+    assert (result.cache_hits, result.cache_invalid) == (0, 1)
+
+
+def test_a_provider_entry_cannot_be_read_by_an_unverified_client(tmp_path: Path) -> None:
+    EmbeddingCache(tmp_path, DeclaresProviderOrigin()).embed_chunks(chunks())
+    fake = ClaimsToBeVoyage()
+    result = EmbeddingCache(tmp_path, fake).embed_chunks(chunks())
+    assert result.cache_hits == 0 and len(fake.calls) == 1
+
+
+def test_old_schema_entries_without_an_origin_are_not_trusted(tmp_path: Path) -> None:
+    client = DeclaresProviderOrigin()
+    EmbeddingCache(tmp_path, client).embed_chunks(chunks())
+    for path in tmp_path.rglob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("origin")
+        data["schema_version"] = 1  # an M2.2-era entry: labels only, no origin
+        path.write_text(json.dumps(data), encoding="utf-8")
+    result = EmbeddingCache(tmp_path, client).embed_chunks(chunks())
+    assert (result.cache_hits, result.cache_invalid) == (0, 3)

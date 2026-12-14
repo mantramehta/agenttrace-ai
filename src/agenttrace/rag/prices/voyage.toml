@@ -1,0 +1,10 @@
+# Voyage AI embedding list prices in USD per million input tokens. Read from the provider's pricing
+# page on the date below (https://docs.voyageai.com/docs/pricing). Voyage also grants free tokens per
+# account; the budget never assumes them, so every request is counted at its upper bound.
+provider = "voyage"
+source_url = "https://docs.voyageai.com/docs/pricing"
+verified_on = 2026-12-13
+currency = "USD"
+
+[models."voyage-4-lite"]
+input_per_mtok = "0.02"

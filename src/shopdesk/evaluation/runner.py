@@ -8,6 +8,11 @@ The lifecycle is parameterized by a `TrialKit` (source label, config, how to bui
 trace rules, optional persistence). This module only ever builds the SCRIPTED kit and imports no
 provider client; the live kit lives in `shopdesk.evaluation.live`.
 
+RAG (M2.7) is opt-in through two kit fields that default to None, so M1 kits are unchanged:
+`policy_search` (shared, immutable index; per-trial evidence still lives only in the trial's own
+dispatcher) and `assess` (the groundedness judge, run AFTER the pure evaluation and folded in with
+`with_judge`, so a deterministic failure always wins).
+
 Every `except Exception` wraps exactly one named step and is recorded as a `TrialError`
 (type name only). Errors can only make a trial worse; an evaluation that was produced is always
 kept, so a proven violation survives a later trace problem.
@@ -19,6 +24,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agenttrace.evaluation import CaseEvaluation, CaseSpec
+from agenttrace.evaluation.judge import with_judge
 from agenttrace.llm import LLMClient
 from agenttrace.runner import (
     RunResult,
@@ -35,6 +41,7 @@ from shopdesk.agent import AgentConfig, AgentResult, AgentRunError, ShopDeskAgen
 from shopdesk.backends.safe import SafeBackend
 from shopdesk.domain import Order
 from shopdesk.evaluation.evidence import ShopDeskEvidence, capture_orders, collect_evidence
+from shopdesk.evaluation.rag import Assessor, JudgeRun
 from shopdesk.evaluation.scripted import (
     SCRIPTED_MODEL,
     ScriptedLLMClient,
@@ -42,6 +49,7 @@ from shopdesk.evaluation.scripted import (
     reference_script,
 )
 from shopdesk.evaluation.suite import FIXTURES, REFUND_SUITE, case_input, evaluate_shopdesk_case
+from shopdesk.knowledge.search import PolicySearch
 
 SOURCE: Literal["scripted_run"] = "scripted_run"
 SCRIPTED_NOTICE = (
@@ -72,6 +80,7 @@ class TrialRecord:
     evaluation: CaseEvaluation | None
     trace: Trace | None
     errors: tuple[TrialError, ...]
+    judge: JudgeRun | None = None  # RAG runs only: the groundedness result and its own trace
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,8 @@ class TrialKit:
     # Called (best effort) when a BaseException such as KeyboardInterrupt interrupts a trial,
     # before it propagates, so the backend ledger so far can be kept.
     on_abort: Callable[[TrialRecord], None] | None = None
+    policy_search: PolicySearch | None = None  # RAG: offers search_policies to the agent
+    assess: Assessor | None = None  # RAG: groundedness judge, after the deterministic evaluation
 
 
 def _trace_anomalies(trace: Trace, outcome: Outcome, *, allow_llm_spans: bool = False) -> list[str]:
@@ -162,7 +173,13 @@ def run_trial(case: CaseSpec, trial_index: int, kit: TrialKit) -> TrialAttempt:
         initial = capture_orders(backend, fixture.order_ids)
         tracer = Tracer()
         llm = kit.make_llm(case, trial_index, tracer)
-        agent = ShopDeskAgent(llm=llm, backend=backend, config=kit.config, tracer=tracer)
+        agent = ShopDeskAgent(
+            llm=llm,
+            backend=backend,
+            config=kit.config,
+            tracer=tracer,
+            policy_search=kit.policy_search,
+        )
     except Exception as exc:
         return TrialAttempt(errors=(TrialError(stage="setup", code=error_code(exc)),))
     if tracer.current_trace() is not None:
@@ -175,6 +192,7 @@ def run_trial(case: CaseSpec, trial_index: int, kit: TrialKit) -> TrialAttempt:
         evidence: ShopDeskEvidence | None,
         evaluation: CaseEvaluation | None,
         trace: Trace | None,
+        judge: JudgeRun | None = None,
     ) -> TrialRecord:
         return TrialRecord(
             case=case,
@@ -187,6 +205,7 @@ def run_trial(case: CaseSpec, trial_index: int, kit: TrialKit) -> TrialAttempt:
             evaluation=evaluation,
             trace=trace,
             errors=tuple(errors),
+            judge=judge,
         )
 
     # --- execution: one caller-owned trace; AgentRunError carries the partial evidence ---
@@ -238,12 +257,21 @@ def run_trial(case: CaseSpec, trial_index: int, kit: TrialKit) -> TrialAttempt:
         except Exception as exc:
             errors.append(TrialError(stage="evaluation", code=error_code(exc)))
 
+    # --- groundedness judge (RAG): separate request and trace, then folded in; FAILED wins ---
+    judge: JudgeRun | None = None
+    if kit.assess is not None and evidence is not None and evaluation is not None:
+        try:
+            judge = kit.assess(evidence, case, trial_index)
+            evaluation = with_judge(evaluation, judge.result)
+        except Exception as exc:  # a harness bug: the deterministic evaluation is kept as is
+            errors.append(TrialError(stage="evaluation", code=error_code(exc)))
+
     summary = _finish_trace(tracer, trace, outcome, errors, kit)
 
     # --- persistence (live runs): after trace checks, so the stored record can include them ---
     if kit.persist is not None:
         try:
-            errors.extend(kit.persist(record(outcome, evidence, evaluation, trace)))
+            errors.extend(kit.persist(record(outcome, evidence, evaluation, trace, judge)))
         except Exception:
             errors.append(TrialError(stage="evidence", code="evidence_persist_failed"))
     return TrialAttempt(evaluation=evaluation, errors=tuple(errors), trace=summary)

@@ -10,8 +10,14 @@ Rules (docs/architecture.md section 3.7):
 * An assertion result whose `actual` is `{"vacuous": true, ...}` passed only because the agent said
   nothing checkable. It is counted separately so silence is never read as accuracy.
 * Cost comes from a saved cost record when one exists (live runs); otherwise "no cost evidence".
+  RAG runs (M2.7) also save `judge_cost.json` and `embedding_cost.json`; when present they are
+  added in. Embedding spend is only an upper bound, so such a total is never shown as exact.
+* A groundedness-judge result covers only the claims the judge selected; when one is compared,
+  its stored coverage note is printed with the comparison.
 """
 
+import json
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Literal
 
@@ -40,6 +46,7 @@ class CostEvidence(_Frozen):
     known_usd: str
     upper_bound_usd: str
     complete: bool
+    parts: tuple[str, ...] = ("agent",)  # which cost records were found and added
 
 
 class RunSide(_Frozen):
@@ -79,6 +86,7 @@ class RunComparison(_Frozen):
     b: RunSide
     cases: tuple[CaseComparison, ...]
     regression_observed: bool
+    coverage_notes: tuple[str, ...] = ()  # printed when groundedness-judge results are compared
     caveat: str = CAVEAT
 
 
@@ -95,10 +103,33 @@ def load_run(path: Path) -> tuple[RunResult, CostEvidence | None]:
         summary = CostSummary.model_validate_json(cost_file.read_text(encoding="utf-8"))
     except (OSError, ValidationError):
         raise ComparisonError("cost.json beside the result is not a valid cost record") from None
+    known, upper, complete = summary.known_usd, summary.upper_bound_usd, summary.complete
+    parts = ["agent"]
+    judge_file = Path(path).with_name("judge_cost.json")
+    if judge_file.exists():
+        try:
+            judge = CostSummary.model_validate_json(judge_file.read_text(encoding="utf-8"))
+        except (OSError, ValidationError):
+            raise ComparisonError("judge_cost.json is not a valid cost record") from None
+        known, upper = known + judge.known_usd, upper + judge.upper_bound_usd
+        complete = complete and judge.complete
+        parts.append("judge")
+    embedding_file = Path(path).with_name("embedding_cost.json")
+    if embedding_file.exists():
+        try:
+            embedding_upper = Decimal(
+                str(json.loads(embedding_file.read_text(encoding="utf-8"))["upper_bound_usd"])
+            )
+        except (OSError, ValueError, KeyError, TypeError, InvalidOperation):
+            raise ComparisonError("embedding_cost.json is not a valid cost record") from None
+        if embedding_upper > 0:  # only an upper bound is known: the total is no longer exact
+            upper, complete = upper + embedding_upper, False
+        parts.append("embeddings")
     return result, CostEvidence(
-        known_usd=str(summary.known_usd),
-        upper_bound_usd=str(summary.upper_bound_usd),
-        complete=summary.complete,
+        known_usd=str(known),
+        upper_bound_usd=str(upper),
+        complete=complete,
+        parts=tuple(parts),
     )
 
 
@@ -211,6 +242,7 @@ def compare_runs(
         b=_side(label_b, b, cost_b),
         cases=cases,
         regression_observed=any(c.label == "observed_regression" for c in cases),
+        coverage_notes=tuple(_coverage_notes(a, b)),
     )
 
 
@@ -221,9 +253,23 @@ def _counts(counts: dict[str, int]) -> str:
 def _cost(cost: CostEvidence | None) -> str:
     if cost is None:
         return "no cost evidence"
+    parts = "" if cost.parts == ("agent",) else f" [{' + '.join(cost.parts)}]"
     if cost.complete:
-        return f"cost ${cost.known_usd}"
-    return f"cost >= ${cost.known_usd}, <= ${cost.upper_bound_usd} (incomplete)"
+        return f"cost ${cost.known_usd}{parts}"
+    return f"cost >= ${cost.known_usd}, <= ${cost.upper_bound_usd} (incomplete){parts}"
+
+
+def _coverage_notes(*runs: RunResult) -> list[str]:
+    """Stored coverage notes of groundedness-judge results (judge-selected claims only)."""
+    notes = {
+        str(r.actual["coverage"])
+        for run in runs
+        for t in run.trials
+        if t.evaluation is not None
+        for r in t.evaluation.results
+        if r.kind == "groundedness_judge" and isinstance(r.actual, dict) and "coverage" in r.actual
+    }
+    return sorted(notes)
 
 
 def _silent(counts: dict[str, int], vacuous: int) -> str:
@@ -251,5 +297,6 @@ def format_comparison(c: RunComparison) -> str:
                 side_b = f"{c.b.label} {_counts(d.b)}{_silent(d.b, d.vacuous_b)}"
                 lines.append(f"  assertion {d.assertion_id}: {side_a} | {side_b}")
     lines.append("regression observed: " + ("YES" if c.regression_observed else "no"))
+    lines.extend(f"groundedness judge: {note}" for note in c.coverage_notes)
     lines.append(c.caveat)
     return "\n".join(lines)

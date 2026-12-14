@@ -501,6 +501,13 @@ unchanged. Retrieved candidates and the evidence actually supplied to the model 
 the v3 version configuration, building the retrieval dependency from configuration, per-trial runner wiring, and tying the corpus fingerprint and
 embedding configuration into the configuration identity.
 
+**Status (M2.7):** `versions/v3.toml` adds `[rag]` and `[judge]` (all values explicit; `min_score = "none"` for no threshold; the corpus
+fingerprint pinned). The v3 hash covers them, the prompt and the judge template hash; v1/v2 hash exactly as before. `shopdesk.evaluation.rag`
+verifies the corpus and the embedding client's identity before any embedding, builds the index once and shares it; every trial gets a fresh
+backend, tracer, agent and dispatcher. The judge runs only for the `shopdesk-rag` suite, after the deterministic evaluation, in its own trace,
+and is folded in with `with_judge`. Live runs split one cap into three application budgets (agent `CostMeter`, judge `CostMeter`, Voyage
+`EmbeddingMeter` at a UTF-8-byte upper bound), all authorized with the plan.
+
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
 - **PostgreSQL** via SQLAlchemy 2.0 + Alembic. Tables: `agent_versions, eval_runs, case_trials, spans, assertion_results,
   judge_results`. Span payloads go in JSONB. PostgreSQL concepts are explained in §5 when introduced.

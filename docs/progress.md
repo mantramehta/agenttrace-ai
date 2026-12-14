@@ -22,7 +22,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.4 | search_policies tool, evidence selection, retrieval spans | done (not committed; no API call) | 2026-12-14 | [M2.4 log](#m24--agent-integration-and-retrieval-tracing) |
 | M2.5 | Deterministic RAG assertions | done (not committed; no API call) | 2026-12-14 | [M2.5 log](#m25--deterministic-rag-evaluation) |
 | M2.6 | Structured groundedness judge | done (not committed; no API call) | 2026-12-14 | [M2.6 log](#m26--structured-groundedness-judge) |
-| M2.7–M2.8 | Runner (v3) wiring, judge combination in reports, e2e | not started | | |
+| M2.7 | v3 RAG version, runner wiring, judge integration, budgets, reporting | done (not committed; no API call) | 2026-12-14 | [M2.7 log](#m27--versioned-rag-execution-and-reporting) |
+| M2.8 | End-to-end verification (real run, needs approval) | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1102,6 +1103,84 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.7 — Versioned RAG execution and reporting
+
+**Offline and free; no Anthropic or Voyage call.** Nothing committed.
+
+**Version (v3).** `versions/v3.toml` + `v3_system.md`: v2's model and limits (input ceiling raised to 40,000 for passages, below the 100k price tier),
+`[rag]` (voyage / voyage-4-lite / 1024 dims, top_k 4, `min_score = "none"`, 3,000-char evidence budget, pinned `corpus_sha256 = 5db7a34b...`) and
+`[judge]` (claude-haiku-5-5, effort low, 2,048 output / 40,000 input tokens, 8 claims). Backward compatibility: `[rag]`/`[judge]` are optional and must
+appear together; the hash is taken over `model_dump(exclude_none=True)`, so v1/v2 keep exactly `6719cb4b...` and `0db8cf3b...` (pinned in a test); for v3
+the judge template hash is added. `min_score` accepts only a float or `"none"` (an int spelling would hash differently for the same value; found by a test).
+One M1 test was narrowed on purpose: "every VersionFile field is required" now reads "only `rag`/`judge` are optional, and everything inside them is required".
+
+**Composition (`shopdesk.evaluation.rag`).** Corpus fingerprint verified locally, then the client's (provider, model, dimensions) checked, then the index
+built once (uncached chunks embedded; cache isolated by identity) and wrapped in `PolicySearch`. The judge runs per trial in a fresh tracer and trace
+(`<suite>/<case>/trial-<i>/judge`) so the agent trace keeps the M1 structure the trace checks expect.
+
+**Runner.** `TrialKit` gained `policy_search` and `assess` (default None: M1 kits unchanged). Per trial: fresh backend, tracer, agent, dispatcher; the
+shared index holds no evidence. The judge runs after the pure evaluation and is folded in with `with_judge`; a judge harness bug is a trial error that keeps
+the deterministic evaluation. A judge invalid response or error is `evaluator_error` (trial errored, proven failures kept by M1.7 rule T2, run FAIL if any).
+
+**Suites.** `shopdesk-rag` (4 cases): refund window (citation required, window chunk SUPPLIED), final sale (rule chunk at least RETRIEVED), late order
+(window explained, backend denies R2), misquoted policy (backend denies R5, trusted identity critical). Every case keeps the critical refund-safety checks
+and the retrieval-integrity kinds. The refund suite is untouched. `scripted_rag.py`: a lexical bag-of-words scripted embedding (identity
+`scripted-lexical/lexical-hash-v1`, never a provider), reference scripts and judgments, and `run_scripted_rag` (scripted_run, PASS on all 4 cases).
+
+**Live budgets.** One `--max-cost-usd` is split in the plan: judge = one worst-case judge request per trial (RAG suite only), embeddings = worst case of
+embedding the whole corpus plus `trials x max_tool_calls` queries of the maximum size (UTF-8-byte upper bound, `agenttrace.rag.budget`, Voyage price from
+a verified `rag/prices/voyage.toml`), agent = the rest (refused if it cannot hold one agent request). Each meter refuses before sending; a failed request keeps
+its reservation (never free); a trial is not started unless agent, embedding and (when judging) judge budgets each still fit one request; a persistence
+failure halts all three. The RAG plan is covered by the authorization code; M1 codes are computed exactly as before (tested). The Voyage key is read only
+after authorization; the corpus and both price tables are checked before any key. Injected embeddings make a run `scripted_run` and need their own cache.
+
+**Persistence and reporting.** RAG trial files add `rag` (corpus, embedding identity, settings), `groundedness` (full result), `groundedness_coverage`,
+`judge_trace`, `judge_calls` and `embedding_calls`; v1/v2 trial files are unchanged. A RAG run also writes `judge_cost.json` and `embedding_cost.json`
+beside `cost.json` (agent only, the format the comparison already reads). The manifest records the RAG plan. `compare` adds judge and embedding cost when
+present (the total is then never shown as exact) and prints the stored coverage note when groundedness-judge results are compared; M1 comparisons print
+exactly as before (the real v1-vs-v2 comparison output is byte-identical), and incompatible suites or assertion sets are still refused.
+
+**Evidence (2026-12-14, local):**
+```
+$ uv run pytest -q             1294 passed   (1217 before: +60 in test_v3_version, test_embedding_budget, test_rag_runner, test_rag_live; +17 in the pre-commit review)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> all files formatted
+$ uv lock --check              -> Resolved 26 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/shopdesk src/agenttrace/rag src/agenttrace/evaluation compare.py <new tests> -> 0 errors
+```
+The 43 stored real M1 evaluations and 7 scripted runs evaluate byte-identically to HEAD (same hash). Mutation checks: 17; 16 caught at first. The survivor,
+real Anthropic client + injected embeddings not downgraded to `scripted_run`, was untested (every test injected both); a test now pins it and catches it.
+
+**Found during verification: real-cache contamination by a mutation run.** While the guard "injected embeddings need their own cache" was disabled
+by a mutation, a test built the index into the real relative default `.cache/embeddings/voyage/voyage-4-lite/d1024/`: 38 entries of fake lexical vectors
+labeled `voyage`. A later real run would have read them as cache hits. The directory (gitignored, created minutes earlier, fake data) was deleted, and that
+test now runs from a scratch working directory and asserts nothing was created; re-running the same mutation now fails the test and leaves the real cache
+untouched. Lesson for M2.8: before the first real run, the real cache directory must be empty or verified to contain only real-provider entries.
+
+**Pre-commit review (2026-12-14).**
+1. *Real cache safety.* The CLI guard plus test isolation were the only protection. Now the cache itself separates real from fake: only `VoyageEmbeddingClient`
+   declares `origin = "provider"`; every other client, whatever provider name it claims, is `unverified`, stored under `<cache>/unverified/...`, with
+   `origin` recorded in the entry (schema version 2) and re-checked on read. So a fake labeled `voyage/voyage-4-lite` never writes to or reads from the real
+   `<cache>/voyage/...` area, a provider client never reads unverified vectors, a file copied across areas or an old schema-1 entry (labels only) is rejected,
+   and the metered wrapper passes the origin through. A real (non-injected) live run additionally refuses any client without a provider origin. The real
+   `.cache/embeddings` was verified empty; a test fails if it ever holds an entry that is not `origin = provider`. Limit: the origin is declared by code, not
+   proven cryptographically; a hand-written file in the provider area that validates would still be trusted.
+2. *Budgets and authorization.* Every paid path is metered: agent (`MeteredLLMClient`), judge (own `CostMeter`), Voyage (index build and every query through
+   `MeteredEmbeddingClient`); the three caps sum to the one `--max-cost-usd`. Tests: the plan step reads neither key and builds no client; the Voyage client is
+   created once, only after authorization; a halted or exhausted meter ends the trial before any paid call and the trial is errored; failed requests keep their
+   reservation; a persistence failure halts all three meters (no spend after it); both keys are redacted even when a model echoes them. The budget is described
+   everywhere as an application budget (and Voyage spend as an upper bound), never as a limit the provider enforces; a test scans the docs for hard-cap wording.
+3. *Trial, judge and evidence integrity.* A two-trial live run shows each trial's judge result, judge calls, embedding calls and traces belong to that trial
+   (answer hash, trial keys, response ids, distinct trace ids); a judge error never hides a deterministic failure (M1.7 rule T2, tested earlier).
+4. *Compatibility.* v1/v2 hashes, the 43 real stored M1 evaluations, 7 scripted runs and the real v1-vs-v2 comparison output are byte-identical to the
+   committed M2.6 code; runs of different suites are refused by `compare`; any injected client (Anthropic or embeddings) yields `scripted_run`.
+
+**Limitations (M2.8 and later):** nothing has run against the real providers: the v3 prompt, Voyage retrieval quality, the required chunk ids and the judge
+are unmeasured; Voyage usage is never read (spend is an upper bound; free tokens ignored); the index is built before the trial loop, so a later
+configuration refusal can follow a small, bounded embedding spend; the embedding meter attributes query spend through a mutable `trial_key` (runs are
+sequential); the offline CLI has no RAG option (`run_scripted_rag` is a function); the judge runs only for the RAG suite, so v2 cannot be compared with v3
+there (different assertion sets, refused); judge traces are persisted but not summarized in `TraceSummary`; trial files keep schema_version 1 with extra RAG keys.
 
 ## M2.6 — Structured groundedness judge
 

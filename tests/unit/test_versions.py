@@ -56,7 +56,14 @@ def test_the_bundled_prompt_does_not_tailor_wording_to_the_evaluator() -> None:
 
 
 def test_every_field_is_required_and_nothing_has_a_default() -> None:
-    assert all(f.is_required() for f in VersionFile.model_fields.values())
+    # M2.7: the only optional entries are the RAG tables, which must appear together (v3);
+    # every value inside them is required, so a RAG version still has no defaults.
+    from shopdesk.versions import JudgeSection, RagSection
+
+    optional = {n for n, f in VersionFile.model_fields.items() if not f.is_required()}
+    assert optional == {"rag", "judge"}
+    assert all(f.is_required() for f in RagSection.model_fields.values())
+    assert all(f.is_required() for f in JudgeSection.model_fields.values())
     assert AgentConfig.model_fields["model"].is_required()  # no default model anywhere
 
 

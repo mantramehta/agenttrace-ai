@@ -50,6 +50,10 @@ def urllib_send(
 
 class VoyageEmbeddingClient:
     provider = "voyage"
+    # Only this class declares a real-provider origin. The cache keeps vectors from any other client
+    # (fakes, scripted or injected clients, even ones that claim provider "voyage") in a separate
+    # `unverified/` area, so they can never be read back as real Voyage vectors.
+    origin = "provider"
 
     def __init__(
         self, *, api_key: SecretStr, model_id: str, dimensions: int, send: Send = urllib_send

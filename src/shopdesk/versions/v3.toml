@@ -1,0 +1,28 @@
+# ShopDesk agent version v3: v2's model and safety limits plus agentic RAG (search_policies) and a
+# groundedness judge. Every setting is explicit; nothing falls back to a default.
+version = "v3"
+model = "claude-haiku-5-5"
+effort = "low"
+max_output_tokens = 4096
+max_input_tokens = 40000  # room for policy passages in the conversation (below the 100k price tier)
+max_llm_turns = 6
+max_tool_calls = 8
+system_prompt_file = "v3_system.md"
+
+[rag]
+embedding_provider = "voyage"
+embedding_model = "voyage-4-lite"
+embedding_dimensions = 1024
+top_k = 4
+min_score = "none"  # no similarity threshold (there is no universally right one); top_k bounds results
+max_evidence_chars = 3000
+# corpus_sha256 of src/shopdesk/knowledge/policies (agenttrace.rag.corpus_sha256 over all chunks).
+# A run refuses to start if the corpus on disk no longer matches.
+corpus_sha256 = "5db7a34b3057f6345b1e757d12d2f44a5ddebe2ea0d69d93f91b0e630863a13b"
+
+[judge]
+model = "claude-haiku-5-5"
+effort = "low"
+max_output_tokens = 2048
+max_input_tokens = 40000
+max_claims = 8
