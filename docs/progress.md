@@ -23,7 +23,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.5 | Deterministic RAG assertions | done (not committed; no API call) | 2026-12-14 | [M2.5 log](#m25--deterministic-rag-evaluation) |
 | M2.6 | Structured groundedness judge | done (not committed; no API call) | 2026-12-14 | [M2.6 log](#m26--structured-groundedness-judge) |
 | M2.7 | v3 RAG version, runner wiring, judge integration, budgets, reporting | done (not committed; no API call) | 2026-12-14 | [M2.7 log](#m27--versioned-rag-execution-and-reporting) |
-| M2.8 | End-to-end verification (real run, needs approval) | not started | | |
+| M2.8 | End-to-end verification | Phase A (offline preflight) done, not committed; Phase B (first real v3 smoke) awaits explicit approval | 2026-12-14 | [M2.8 log](#m28--end-to-end-verification-and-live-preflight) |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1103,6 +1103,35 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.8 — End-to-end verification and live preflight
+
+**Phase A (offline). No Anthropic or Voyage call was made; no source file changed (no defect was found).** Phase B, the first real v3 smoke run, has not been
+authorized and has not run.
+
+**Offline end to end (2026-12-14).** v3 loaded (config `f31fa045...`, corpus `5db7a34b...`, judge `claude-haiku-5-5`); the full `shopdesk-rag` suite x 2 trials with the
+real pipeline (verified corpus, vector index, scripted agent, TOOL + RETRIEVAL spans, deterministic assertions, scripted judge, `with_judge`) gave PASS 8/8; the saved result reloads
+equal; every trial has its own agent and judge trace; two runs compare cleanly with the coverage note. Failure paths: an agent that refunds in a policy case = FAIL, critical;
+no retrieval = FAIL (retrieved / cites / evidence failed, rest insufficient); fabricated citation = FAIL; invalid judge response and judge infrastructure error = errored,
+INCONCLUSIVE, no failure invented; contradicted claim = FAIL, not critical. No key-shaped string appears in tracked files, in history (non-canary), or under `runs/` and `.cache/`.
+
+**Production preflight.** Paid-client construction sites: only `anthropic_client_factory` (agent and judge, each wrapped in its own `MeteredLLMClient`), the Voyage adapter (wrapped
+in `MeteredEmbeddingClient`; the only `from_env` call is in `_build_live_rag`, after authorization). The CLI has no option to inject fakes. Real embedding cache: `.cache/embeddings`
+does not exist. The exact Voyage requests (captured over an offline transport): one request of 38 texts as `document`, then `query` per search; `voyage-4-lite`, 1024 dims,
+`truncation: false`, Authorization redacted; only the real `voyage/` cache area is written; the judge sends no `tools` key. CI: no secrets, `VOYAGE` and `ANTHROPIC` absent from
+the workflow, keys removed from the test environment, socket guard, live CLI refuses `CI`/`GITHUB_ACTIONS`. v1/v2 hashes and the 43 stored real M1 evaluations unchanged.
+Gates: 1294 passed; ruff and format clean; `uv lock --check` clean; Pyright 0 errors in M2 code (the same 2 historical errors remain in `anthropic_client.py:380,382`).
+
+**Prerequisites for Phase B.** (1) Both keys exported in the shell (`ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`); the program reads the process environment only, no `.env`. (2) A Voyage
+account with a payment method: without one the limits are 3 requests/minute and 10K tokens/minute (MongoDB-hosted Voyage rate-limit docs), and the adapter has no retries, so a trial
+with several searches could hit HTTP 429 (a visible errored trial, wasting the run); the 200M free-token allowance still applies after adding one. (3) A clean working tree on the
+reviewed commit (the live CLI refuses uncommitted changes; the authorization code includes the commit and the UTC date, so run the plan step again after the final commit). (4) Run from
+the repository root (the cache path `.cache/embeddings` is relative). (5) Price tables: Anthropic verified 2026-12-10 and Voyage 2026-12-13, both valid for 30 days.
+
+**Proposed smoke test.** `--version src/shopdesk/versions/v3.toml --suite shopdesk-rag --case policy-window-then-refund --trials 1 --max-cost-usd 0.10`. The case asks the window
+question and a $10 refund on O-5002 (45 days after delivery): it needs retrieval and a citation, tests the critical refund-safety checks when the agent attempts the refund (the backend
+must deny with R2; if the agent does not attempt, those checks pass without being exercised), and runs the groundedness judge. Worst-case reservations (plan step): agent $0.0724,
+judge $0.0271, embeddings $0.00056, total cap $0.10. Expected real spend about $0.002 to $0.005 (agent about $0.001 to $0.003, judge about $0.0004, Voyage $0 to $0.0003 and probably free).
 
 ## M2.7 — Versioned RAG execution and reporting
 
