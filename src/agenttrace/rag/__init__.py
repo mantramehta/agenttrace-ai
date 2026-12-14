@@ -1,9 +1,10 @@
 """Generic retrieval building blocks: documents, heading-based chunks, stable ids.
 
-Nothing here knows about any particular agent or corpus. Embeddings and search come in later
-milestones and will build on `Chunk`.
+Nothing here knows about any particular agent or corpus. Embedding clients and the disk
+cache live here too; vector search comes in a later milestone.
 """
 
+from agenttrace.rag.cache import EmbeddingCache, EmbeddingResult
 from agenttrace.rag.chunking import (
     MAX_CHUNK_CHARS,
     ChunkingError,
@@ -12,11 +13,27 @@ from agenttrace.rag.chunking import (
     corpus_sha256,
 )
 from agenttrace.rag.documents import DocumentError, parse_document
+from agenttrace.rag.embeddings import (
+    EmbeddingClient,
+    EmbeddingError,
+    EmbeddingProviderError,
+    EmbeddingResponseError,
+    Vector,
+)
 from agenttrace.rag.models import Chunk, Document
+from agenttrace.rag.voyage import VoyageEmbeddingClient
 
 __all__ = [
     "MAX_CHUNK_CHARS",
     "Chunk",
+    "EmbeddingCache",
+    "EmbeddingClient",
+    "EmbeddingError",
+    "EmbeddingProviderError",
+    "EmbeddingResponseError",
+    "EmbeddingResult",
+    "Vector",
+    "VoyageEmbeddingClient",
     "ChunkingError",
     "Document",
     "DocumentError",

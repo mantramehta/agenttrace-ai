@@ -17,7 +17,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.8 | Model/cost decision gate + live smoke | done (smoke verdict INCONCLUSIVE; Console reconciliation pending) | 2026-12-11 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
 | M1.9 | v2 + measured comparison | done (live v1-vs-v2: no regression observed) | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
 | M2.1 | RAG knowledge base + heading chunking | done (not committed) | 2026-12-13 | [M2.1 log](#m21--knowledge-base-and-chunking) |
-| M2.2–M2.8 | Embeddings, retrieval, agent tool, RAG checks, groundedness judge, runner, e2e | not started | | |
+| M2.2 | Embedding client + disk cache | done (not committed; no real embedding call made) | 2026-12-13 | [M2.2 log](#m22--embedding-client-and-disk-cache) |
+| M2.3–M2.8 | Retrieval, agent tool, RAG checks, groundedness judge, runner, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1097,6 +1098,49 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.2 — Embedding client and disk cache
+
+**No real embedding call was made; no key was used.** Offline and free. Nothing committed. No M1 or M2.1 file changed except the
+exports in `agenttrace/rag/__init__.py`.
+
+**Provider decision:** Voyage AI. Anthropic has no embeddings API and its docs name Voyage as the recommended provider, so the
+Anthropic key cannot be used. Checked in the provider docs on 2026-12-13: `POST https://api.voyageai.com/v1/embeddings`, bearer
+auth, `voyage-4-lite` at $0.02 per 1M tokens with the first 200M tokens free per account, 1024 dimensions by default (256/512/1024/2048
+selectable). The corpus is roughly 5-10k tokens, so a full embedding costs well under $0.001 (and falls inside the free allowance).
+Tradeoff: a second vendor and a second key (`VOYAGE_API_KEY`); no SDK dependency (standard-library `urllib`, injectable transport).
+
+**Built (`agenttrace.rag`):** `embeddings.py` (client protocol, two error types, vector validation), `voyage.py` (the one adapter),
+`cache.py` (`EmbeddingCache.embed_chunks`). The fake client is `tests/unit/fake_embeddings.py` (test-only).
+- Cache key = provider + model id + dimensions (directory `<provider>/<model>/d<dims>/`) + `Chunk.content_sha256` (file name): unchanged chunk or
+  version-only change = hit, edited chunk or title = miss, any other provider/model/dimension = separate files, never shared or overwritten.
+- Input type: chunks are embedded as `document` and `embed_query` sends `query` (checked in the request body by tests). Only document vectors are cached; each
+  entry records `input_type = "document"` and it is re-checked on read. Queries (M2.3) call `client.embed_query` directly and are never cached.
+- Each entry records schema, provider, model id, dimensions, input type, hash and vector, and is fully re-validated on read (a file copied between configurations is rejected); a bad entry is
+  counted as `cache_invalid` and recomputed, never trusted. Writes are atomic and happen only after the whole response validated.
+- Provider failure (`EmbeddingProviderError`) and unusable answer (`EmbeddingResponseError`) are separate; neither writes anything.
+  Empty input list = empty result, no request.
+
+**Evidence (2026-12-13, local):**
+```
+$ uv run pytest -q             937 passed in 5.83s   (867 before, +70 in test_rag_embeddings)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 114 files already formatted
+$ uv lock --check              -> Resolved 25 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe <new files> -> 0 errors
+```
+Mutation checks (one change each, restored): entry model, provider and hash identity unchecked; up-front validation removed; count check
+removed; no dedup; document version added to the key; model id used unsanitized in the path; finite, bool, dimension, response-model,
+repeated-index and HTTP-status checks removed; batching and `truncation=false` changed: all CAUGHT. Two initial survivors (a lexical-only
+path-escape assertion, duplicate-hit counting) led to tightened tests. Two mutations are equivalent defence-in-depth (`allow_nan=False`
+in `put`, because `put` already validates).
+
+**Limitations:** no retries or rate-limit handling (a failed run is rerun; cached vectors survive); the adapter is untested against the real
+service; a cache write failure after a successful paid request raises and loses that batch; entries cannot prove the vector matches the text
+beyond the hash key; `.cache/` is the intended location and is gitignored.
+
+**Setup for a future real run (needs separate approval):** a Voyage account and `VOYAGE_API_KEY` in the environment; choose the model id and
+dimension explicitly in config (no default in code).
 
 ## M2.1 — Knowledge base and chunking
 
