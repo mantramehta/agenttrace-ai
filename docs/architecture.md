@@ -1,7 +1,7 @@
 # AgentTrace AI: Architecture
 
-Status: **active development.** The evaluation foundation (milestone M1) is built, tested and verified with real
-model runs. Retrieval and judging, a database and API, a dashboard and a read-only deployment (M2 to M6) are planned.
+Status: **active development.** The evaluation foundation (M1) and retrieval with a groundedness judge (M2) are built,
+tested and verified with real model runs. A database and API, a dashboard and a read-only deployment (M3 to M6) are planned.
 The detailed sections below are written for engineers: tags such as (M1.4) show which step built each part, and
 [progress.md](progress.md) holds the commands and real output behind every claim.
 
@@ -79,6 +79,12 @@ How to read it:
 4. The checks produce an outcome per trial. The runner turns outcomes into a run verdict and writes a redacted
    result file. Two saved results can then be compared.
 
+With retrieval (agent version v3), the agent can also call a `search_policies` tool. It looks up a small set of
+synthetic policy documents, and the passages it receives are recorded separately from the passages it only
+"found". The checks confirm that every citation in the answer points at a passage the agent was actually given. A
+separate judge then assesses the written-policy claims in the answer against those same passages. The judge never
+changes a deterministic result (section 3.10).
+
 ### Built and planned
 
 | Part | What it does | Status |
@@ -87,11 +93,12 @@ How to read it:
 | ShopDesk agent and tools | Hand-written loop over Claude with two tools | Built |
 | Safe backend and policy rules | Enforces refund rules in code and logs every attempt | Built |
 | LLM client | One Anthropic client with retries and exact usage records | Built |
-| Evaluation engine | 14 deterministic checks, kept apart from infrastructure errors | Built |
+| Evaluation engine | 22 deterministic check types (14 for refunds and replies, 8 for retrieval and citations), kept apart from infrastructure errors | Built |
 | Runner and storage | Trials, verdicts, exit codes, redacted atomic JSON results | Built |
-| Live run path | Two-step authorization, pre-request cost cap, redacted evidence | Built, used for real runs |
+| Live run path | Two-step authorization, separate agent, judge and embedding budgets, redacted evidence | Built, used for real runs |
 | Version comparison | Offline comparison of two saved runs, observed counts only | Built |
-| Retrieval and groundedness judge | Policy documents, and a judge for claims they support | Planned (M2) |
+| Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
+| Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Planned (M3) |
 | CI regression workflow | Run and compare on demand, fail on regressions | Planned (M4) |
 | React dashboard | Traces, ledger and version comparison in a browser | Planned (M5) |
@@ -325,7 +332,7 @@ re-raises the **original exception object** to its caller. The M1.1 tracer is un
 bookkeeping fails, the stored outcome is an `infrastructure_error` (backend ids kept), never the
 original status. If the tool itself failed, that original exception stays the one raised.
 
-### 3.6 Evaluation (M1.6 deterministic; judges in M2)
+### 3.6 Evaluation (M1.6 deterministic checks; M2 retrieval checks and judge)
 - **Two layers.** `agenttrace.evaluation` (generic, never imports ShopDesk) holds the suite and case schemas, the
   assertion registry, `validate_suite()` and the pure `evaluate_case()`. `shopdesk.evaluation` holds the evidence
   input (`ShopDeskEvidence`, `collect_evidence()`), the assertion kinds and the refund suite.
@@ -382,14 +389,16 @@ original status. If the tool itself failed, that original exception stays the on
   is `insufficient_evidence`. It is a keyword heuristic (one amount per sentence, USD only, no language understanding) and
   is used only in `refund-approved` and `order-status-read`. Applied offline to the stored M1.8 smoke evidence it reports
   `failed` (stated 8999, ledger 6999).
-- **LLM judges** (M2): groundedness against the chunks retrieved *in this trace*, plus broader false-claim checks.
-  Judges never override deterministic critical failures.
-  **Status (M2.6):** `agenttrace.evaluation.judge` judges only verified passages the agent received (M2.5 checks must pass),
-  validates its output strictly, and produces a separate `GroundednessResult`. It is never called by the engine or an assertion.
-  `with_judge` adds it as one non-critical result through `decide_finding`, so FAILED always wins; judge failures are
-  `evaluator_error`. Wiring into runs and reports is M2.7. **Coverage limitation:** the judge chooses which claims to assess and nothing
-  checks that it chose them all, so `supported` means "the selected claims are supported" and `no_assessable_claims` is vacuous;
-  reports must show the coverage note and never present either as verified groundedness.
+- **Retrieval checks (M2.5).** Eight more deterministic check types read the retrieval records: was a search performed, did it
+  succeed, is the evidence consistent (versions, content hashes, the tool result the model really received), and does every
+  `[policy:<chunk_id>]` citation in the final answer name a passage that was actually supplied. They follow the same rules as
+  the refund checks (section 3.10 has the details).
+- **LLM judge (M2.6).** A separate model request assesses the written-policy claims in the final answer against the supplied
+  passages: `supported`, `unsupported` (the passages do not establish it), `contradicted` (they conflict with it) or `uncertain`.
+  It is never called by the engine or an assertion, and it is added to a finished evaluation as one non-critical result, so a
+  deterministic FAILED always wins. A judge that errors or returns invalid output is an evaluator problem, never an agent
+  failure. Limits: the judge chooses which claims to assess and nothing checks that it chose them all, so `supported` means
+  "the claims it selected are supported", and "no assessable claims" is explicitly vacuous, never "verified".
 - **Trials:** current models are nondeterministic, so each case runs N times and we report pass rates (M1.7).
 
 ### 3.7 Outcome taxonomy: infrastructure errors are never agent failures or passes
@@ -491,22 +500,40 @@ Server-side automatic model fallback stays off for the agent under test, and the
     `provider_run` is given only to the real client factory.
   - **Later:** M3 uses one database transaction per trial.
 
-### 3.10 RAG (M2)
-About 10–20 synthetic policy documents, split into chunks by heading, embedded once, and cached on disk by
-(model, chunk hash). Search is numpy cosine similarity. `search_policies` is a tool, so the agent decides when to retrieve, and
-retrieval spans record the query, chunk ids, and scores. **No vector DB:** about 100 chunks don't need one.
+### 3.10 Retrieval, citations and the groundedness judge (M2)
+**How it works.**
+- **Corpus:** 14 synthetic ShopDesk policy documents (38 chunks), split by heading. A document's refund statements match the
+  refund rules in code, and tests check them against the policy oracle. Every chunk has a stable id (`doc#heading`), the document
+  version and a content hash; one corpus hash identifies the exact corpus used.
+- **Embeddings:** Voyage AI (`voyage-4-lite`, 1024 dimensions) through one small adapter. Vectors are cached on disk by provider, model,
+  dimensions and content hash. A cache entry records whether it came from the real provider; vectors from any fake or scripted client live
+  in a separate area and can never be read as real ones.
+- **Search:** exact cosine similarity in NumPy over about 40 vectors. There is no vector database, because none is needed at this size.
+  `top_k` and an optional minimum score are explicit settings; there is no default threshold.
+- **Agentic RAG:** `search_policies` is a tool, so the agent decides when to retrieve. Only an agent built with the v3 configuration is
+  offered the tool; v1 and v2 are unchanged.
+- **Evidence in two lists:** every search records the ranked *candidates* (id, rank, score, version, hash) and, separately, the *supplied*
+  evidence (the exact text the model received, within a character budget). An omitted candidate is never treated as evidence the model had.
+- **Citations:** the application's own syntax is `[policy:<chunk_id>]`. A citation is valid only if that passage was actually supplied.
+  A valid citation says nothing about whether the passage supports the claim; that is the judge's question.
 
-**Status (M2.4):** `search_policies` exists in `RAG_REGISTRY` and is offered only to an agent constructed with a `PolicySearch`; `REGISTRY` (v1/v2) is
-unchanged. Retrieved candidates and the evidence actually supplied to the model are recorded separately (`RetrievalRecord`). **Planned for M2.7:**
-the v3 version configuration, building the retrieval dependency from configuration, per-trial runner wiring, and tying the corpus fingerprint and
-embedding configuration into the configuration identity.
+**The judge and the deterministic checks.** The checks decide critical failures; the judge adds a soft signal.
+- The judge sees only verified policy passages (the retrieval checks must pass first), never the corpus, omitted candidates or other trials.
+- Its output is validated strictly and never repaired: exact schema, claims copied from the answer, citations limited to the passages it was given.
+- It assesses written-policy claims only. Facts such as "your refund was denied" or "delivered 45 days ago" depend on the order and the refund
+  system, so deterministic checks cover them, not the judge.
+- It runs per trial in its own trace with its own cost meter, after the deterministic evaluation.
 
-**Status (M2.7):** `versions/v3.toml` adds `[rag]` and `[judge]` (all values explicit; `min_score = "none"` for no threshold; the corpus
-fingerprint pinned). The v3 hash covers them, the prompt and the judge template hash; v1/v2 hash exactly as before. `shopdesk.evaluation.rag`
-verifies the corpus and the embedding client's identity before any embedding, builds the index once and shares it; every trial gets a fresh
-backend, tracer, agent and dispatcher. The judge runs only for the `shopdesk-rag` suite, after the deterministic evaluation, in its own trace,
-and is folded in with `with_judge`. Live runs split one cap into three application budgets (agent `CostMeter`, judge `CostMeter`, Voyage
-`EmbeddingMeter` at a UTF-8-byte upper bound), all authorized with the plan.
+**Versions and cost control.** `versions/v3.toml` holds the retrieval and judge settings explicitly (no defaults). Its identity hash covers the
+prompt, the corpus hash, the embedding and retrieval settings and the judge settings, while v1 and v2 keep their original hashes. A live run splits
+one `--max-cost-usd` into three application budgets (agent, judge, embeddings), each checked before a request is sent. The embedding budget is an
+upper bound, because the adapter does not read billed usage. As before, these are application budgets, not provider billing guarantees.
+
+**What the first real runs showed (2026-12-14, one trial each, about $0.003 in total).** The first run failed only because the judge was asked to
+assess order facts that policy text cannot establish. The agent itself was correct: it searched, cited a supplied passage, and SafeBackend denied the
+refund under rule R2. The fix was to limit the judge to written-policy claims, which changed the judge template and the v3 identity. The second
+run passed: 15 of 15 checks, with three policy claims supported. The saved failed run stays unchanged. This is a smoke test, not a reliability measurement:
+retrieval ranking was close (the right passage ranked first in one run and second in the other), and the judge covered only the claims it selected.
 
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
 - **PostgreSQL** via SQLAlchemy 2.0 + Alembic. Tables: `agent_versions, eval_runs, case_trials, spans, assertion_results,
@@ -524,6 +551,8 @@ and is folded in with `with_judge`. Live runs split one cap into three applicati
 | Critical checks | Deterministic code | LLM judge | Reproducible, explainable, cheap; judges reserved for soft qualities |
 | Refund safety | Safe backend + attempt detection | Removing guards to make failures visible | Real systems keep server-side checks; catching attempts is the stronger signal |
 | Vector search | numpy cosine | Vector DB | Tiny corpus; add pgvector only if needed |
+| Judge scope | Written-policy claims only; deterministic checks cover order and refund facts | Judge reads all claims and tool results | Policy text cannot establish order facts; the first real run failed for this reason |
+| Embedding cache trust | Entries record an origin; only the real adapter counts as a provider | Trust the provider and model name | A fake client can claim any name; separate storage means fake vectors can never be read as real |
 | Storage | JSON (M1) → PostgreSQL (M3) | Postgres from day 1 | Get evaluation right before schema design |
 | Packaging | uv, one distribution, two packages | pip/poetry, multiple repos | Fast, lockfile, single test run; boundary enforced by a test |
 | Model | `claude-haiku-5-5` for v1 at effort `low` (chosen 2026-12-10 from the provider's pricing and model pages: $0.10 / $0.50 per MTok, current model) | Larger models for the first live run | Cheapest current model suits a 2-tool support agent; measured smoke cost replaces estimates |

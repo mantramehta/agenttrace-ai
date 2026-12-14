@@ -6,9 +6,9 @@ AgentTrace runs a tool-using AI agent against a test suite, records every model 
 the real backend state it left behind. It then compares two versions of the agent so you can see what a prompt
 change really did.
 
-> **Status: active development.** The core engine and the ShopDesk demo are built, tested and verified with
-> real model runs. Retrieval and judging, an API, a dashboard and a read-only public deployment are the next
-> planned stages (see [Status and roadmap](#status-and-roadmap)).
+> **Status: active development.** The core engine, the ShopDesk demo, and retrieval (RAG) with a groundedness
+> judge are built, tested and verified with real model runs. A database and API, a dashboard and a read-only
+> public deployment are the next planned stages (see [Status and roadmap](#status-and-roadmap)).
 
 ## The problem
 
@@ -19,13 +19,20 @@ not catch this. You have to look at the actions the agent took and the side effe
 ## What it does
 
 - **Runs a real agent loop.** ShopDesk, a customer-support agent for a fictional store with synthetic data,
-  calls Claude, uses tools (`get_order`, `request_refund`) and talks to a simulated backend.
+  calls Claude, uses tools (`get_order`, `request_refund`, and `search_policies` in the newest version) and
+  talks to a simulated backend.
 - **Enforces policy in the backend.** Refund rules (ownership, 30-day window, amount limits, escalation over
   $200, final-sale items) are decided by plain code, never by the model. Every attempt, approval and balance
   change goes into a ledger.
-- **Evaluates evidence, not wording.** 14 deterministic checks read the ledger and the tool calls. For example,
+- **Evaluates evidence, not wording.** Deterministic checks read the ledger and the tool calls. For example,
   money only counts as moved if the ledger shows it. An error in the test harness is never counted as an agent
   failure or a pass.
+- **Checks retrieval and citations.** With retrieval, the agent looks up synthetic policy documents. The checks
+  confirm that every `[policy:...]` citation in the answer points at a passage the agent was actually given,
+  not one that was merely found and left out of its context.
+- **Adds a groundedness judge, kept in its place.** A separate model request checks the answer's policy claims
+  against those passages. It only adds a signal: it can never override a deterministic failure, and a judge error
+  is never counted as an agent failure.
 - **Traces and redacts.** Each trial records LLM and tool spans. Saved results are redacted before they are
   written, and a failed redaction writes nothing.
 - **Protects your API budget.** A live run needs a two-step authorization code, a clean git tree and a cost cap.
@@ -48,28 +55,39 @@ counted as accuracy. Run on the saved evidence, the new check fails that reply (
 I then wrote a second prompt (v2) for the same model, telling the agent to fetch the order again after a refund
 before quoting a balance, and compared both versions on the same suite.
 
+**A second example, from the retrieval work.** The first real run with retrieval came back FAIL, but the agent had
+done everything right: it searched the policy, cited a passage it was given, and the backend denied an out-of-window
+refund. The failure was in my own judge. I had asked it to assess facts like "your refund was denied", which policy
+text cannot establish, so it called them unsupported. The fix limited the judge to written-policy claims and left
+order facts to the deterministic checks. The second run passed. The failed run is kept unchanged as evidence.
+
 ## How it fits together
 
 ```
 customer message
   -> agent loop (Claude through one small client; retries and cost metering around it)
   -> tool calls -> safe backend (enforces refund rules, logs every attempt and balance change)
-  trace of LLM and tool spans + the backend ledger
-  -> evaluation (deterministic checks) -> trial outcome -> run verdict -> redacted JSON result
+  -> search_policies (v3) -> policy passages (candidates and supplied evidence recorded separately)
+  trace of LLM, tool and retrieval spans + the backend ledger
+  -> evaluation (deterministic checks) -> groundedness judge (separate, can't override) -> trial outcome
+  -> run verdict -> redacted JSON result
   two saved results -> comparison (observed counts only)
 ```
 
 - `src/agenttrace/` is the generic engine: tracer, LLM client, redaction, evaluation engine, runner, storage,
-  cost metering and run comparison. It never imports the demo agent (a test enforces this).
-- `src/shopdesk/` is the demo agent, policy rules, tools, safe backend and the 7-case refund suite. It uses
-  only the engine's public API.
+  cost metering, run comparison, and the retrieval pieces (chunks, embeddings and cache, vector search,
+  groundedness judge). It never imports the demo agent (a test enforces this).
+- `src/shopdesk/` is the demo agent, policy rules, tools, safe backend, the 14 policy documents, and two suites:
+  7 refund cases and 4 retrieval cases. It uses only the engine's public API.
 - Verdicts: PASS, FAIL, or INCONCLUSIVE. A run that errored or has missing evidence is never a pass. The CLI exit
   codes are 0, 1 and 2, so CI can gate on them.
 
 ## Tech stack
 
-Python 3.12, Pydantic, the Anthropic Python SDK, `uv` for dependencies, pytest, Ruff, and GitHub Actions
-(offline checks only). Results are stored as JSON files. There is no database, web server or frontend yet.
+Python 3.12, Pydantic, the Anthropic Python SDK (the agent and the judge), Voyage AI for embeddings, NumPy for
+vector search, `uv` for dependencies, pytest, Ruff, and GitHub Actions (offline checks only). There is no vector
+database: about 40 chunks only need exact cosine similarity. Results are stored as JSON files. There is no
+database, web server or frontend yet.
 
 ## Getting started
 
@@ -77,7 +95,7 @@ Needs [uv](https://docs.astral.sh/uv/). Everything in this block is free: no API
 
 ```bash
 uv sync                                        # install
-uv run pytest                                  # 809 offline tests
+uv run pytest                                  # 1311 offline tests
 uv run ruff check . && uv run ruff format --check .
 uv run python -m shopdesk.evaluation.cli       # scripted self-check of the harness: 7 cases, no model called
 ```
@@ -109,15 +127,20 @@ uv run python -m shopdesk.evaluation.live_cli --version src/shopdesk/versions/v1
 # Step 2 spends money: repeat the command with --authorize <code>, with ANTHROPIC_API_KEY set.
 ```
 
+The retrieval version (`v3.toml`, with `--suite shopdesk-rag`) follows the same two steps. It also needs a Voyage
+AI key (`VOYAGE_API_KEY`), and its plan splits one cap into separate agent, judge and embedding budgets.
+
 The cap is an application budget, not a billing guarantee, so also set a spend limit in your provider console.
 Live results go to `runs/live/` (gitignored).
 
 ## Testing and evidence
 
-- **809 offline tests** pass at the latest verified commit, and GitHub Actions CI passes on it. New code was also
+- **1311 offline tests** pass at the latest verified commit, and GitHub Actions CI passes on it. New code was also
   checked with mutation tests: deliberately introduced bugs that the tests must catch.
-- **Real runs:** Claude Haiku 5.5, effort low, 7 cases with 3 trials each, for two prompt versions. Total cost
-  was $0.0161, calculated from provider-reported token usage and not yet reconciled with the provider console.
+- **Real runs, refund suite:** Claude Haiku 5.5, effort low, 7 cases with 3 trials each, for two prompt versions.
+  Total cost was $0.0161, calculated from provider-reported token usage and not yet reconciled with the provider console.
+- **Real runs, retrieval (v3):** two single-trial smoke runs, one case that asks the refund window and requests
+  a $10 refund on a 45-day-old order. About $0.003 in total, including a small upper-bound estimate for embeddings.
 
 | | Trials | Passed | Inconclusive | Failed | Critical violations |
 |---|---|---|---|---|---|
@@ -151,20 +174,33 @@ to also read "remains refundable", and re-checking the same evidence in memory f
 - **This does not show v2 is better.** Three trials per case is a small sample, and LLM output varies between runs.
   The original $89.99 mistake appeared once in a single smoke run and did not recur in either version here.
 
+The retrieval smoke runs, side by side:
+
+| | Verdict | What happened |
+|---|---|---|
+| Run 1 | FAIL | The agent searched, cited a supplied passage and was denied by the backend (rule R2). Only the judge failed, because it was assessing order facts. |
+| Run 2 | PASS | After limiting the judge to written-policy claims: 15 of 15 checks passed, 3 policy claims supported, no refund executed. |
+
+Each is one trial, so this shows the pipeline works end to end with real providers, not that the agent is reliable.
+In run 2 the right policy passage ranked second, by a small margin, so retrieval quality is not yet measured.
+
 ## Status and roadmap
 
 This project is under active development. The foundation is built and verified: the tracer, safe backend, tools,
-agent loop, evaluation engine, runner, redaction and storage, the cost-capped live path, version v2 and offline
-run comparison.
+agent loop, evaluation engine, runner, redaction and storage, the cost-capped live path, offline run comparison,
+and now retrieval with citation checks and a groundedness judge (the work that produced agent version v3).
 
 Next, in order (planned, not built yet):
-1. Retrieval over policy documents, with a groundedness judge for answers.
-2. PostgreSQL storage and a read-only API.
-3. A CI regression workflow that runs the comparison.
-4. A React dashboard for traces and version comparison.
-5. A read-only public deployment. No public endpoint will ever trigger paid model calls.
+1. PostgreSQL storage and a read-only API.
+2. A CI regression workflow that runs the comparison.
+3. A React dashboard for traces and version comparison.
+4. A read-only public deployment. No public endpoint will ever trigger paid model calls.
 
-Known limits: the reply checks are keyword based, and one sample is a smoke test, not proof of reliability.
+Known limits:
+- The reply checks are keyword based.
+- The judge assesses only the claims it selects, so "supported" never means the whole answer was verified.
+- Retrieval quality and the judge have each been run once with real providers, and the judge and the agent use
+  the same model. A smoke test is not proof of reliability.
 
 ## More detail
 
