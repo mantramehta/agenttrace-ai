@@ -22,6 +22,7 @@ from contextlib import nullcontext
 
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
+from agenttrace.rag import RetrievalRecord
 from agenttrace.tracing import Span, SpanKind
 from agenttrace.tracing import attributes as gen_ai
 from shopdesk.tools.definitions import REGISTRY, ToolCallStatus, ToolContext, ToolSpec
@@ -72,6 +73,8 @@ class ToolCallOutcome(_Record):
     backend_attempt_ids: tuple[int, ...] = ()
     backend_execution_ids: tuple[int, ...] = ()
     public_content: JsonValue = None  # exactly what the LLM received; None if re-raised
+    # search_policies only: retrieved candidates and the evidence supplied in public_content.
+    retrieval: RetrievalRecord | None = None
 
 
 class ToolResult(_Record):
@@ -281,6 +284,7 @@ class ToolDispatcher:
             status=handled.status,
             internal_detail=handled.internal_detail,
             public_content=handled.content,
+            retrieval=handled.retrieval,
         )
 
     @staticmethod

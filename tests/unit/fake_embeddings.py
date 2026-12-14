@@ -35,6 +35,8 @@ class FakeEmbeddingClient:
 
     def embed_query(self, text: str) -> Vector:
         self.query_calls.append(text)
+        if self.fail_with is not None:
+            raise self.fail_with
         return self._vector("query:" + text)  # differs from the document vector, like a real model
 
 

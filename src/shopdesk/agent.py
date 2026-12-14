@@ -13,6 +13,8 @@ Design (see docs/architecture.md section 3.2):
   evaluation to judge. Infrastructure failures are raised as `AgentRunError`, carrying the
   evidence gathered so far; `final_text` is set only for a real completion, never invented.
 * The caller owns the trace; `run()` opens only an AGENT span (when a tracer is given).
+* Retrieval (M2.4) is opt-in: only an agent given a `policy_search` offers `search_policies`
+  (RAG_REGISTRY). Without it the tools, requests and spans are exactly those of v1/v2.
 """
 
 from contextlib import nullcontext
@@ -20,7 +22,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from agenttrace.llm import (
     LLMClient,
@@ -34,7 +36,10 @@ from agenttrace.llm import (
 from agenttrace.llm.types import Effort
 from agenttrace.tracing import Span, SpanKind, Tracer
 from shopdesk.backends.safe import SafeBackend
+from shopdesk.knowledge.search import PolicySearch
 from shopdesk.tools import (
+    RAG_REGISTRY,
+    REGISTRY,
     ToolCallAttempt,
     ToolCallOutcome,
     ToolContext,
@@ -44,7 +49,10 @@ from shopdesk.tools import (
 from shopdesk.tools.dispatcher import MAX_NAME_CHARS, bound_evidence
 
 _TOOLS: tuple[ToolDefinition, ...] = tuple(
-    ToolDefinition.model_validate(definition) for definition in tool_definitions()
+    ToolDefinition.model_validate(definition) for definition in tool_definitions(REGISTRY)
+)
+_RAG_TOOLS: tuple[ToolDefinition, ...] = tuple(
+    ToolDefinition.model_validate(definition) for definition in tool_definitions(RAG_REGISTRY)
 )
 
 
@@ -175,11 +183,15 @@ class ShopDeskAgent:
         backend: SafeBackend,
         config: AgentConfig,
         tracer: Tracer | None = None,
+        policy_search: PolicySearch | None = None,
     ) -> None:
         self._llm = llm
         self._backend = backend
         self._config = config
         self._tracer = tracer
+        self._policy_search = policy_search
+        self._registry = REGISTRY if policy_search is None else RAG_REGISTRY
+        self._tools = _TOOLS if policy_search is None else _RAG_TOOLS
 
     def run(self, *, customer_id: str, message: str) -> AgentResult:
         """Handle one customer message. `customer_id` is the authenticated (trusted) customer."""
@@ -189,7 +201,13 @@ class ShopDeskAgent:
             raise ValueError("message must not be empty")
         config = self._config
         dispatcher = ToolDispatcher(
-            ToolContext(customer_id=customer_id, backend=self._backend, tracer=self._tracer)
+            ToolContext(
+                customer_id=customer_id,
+                backend=self._backend,
+                tracer=self._tracer,
+                policy_search=self._policy_search,
+            ),
+            self._registry,
         )
         state = _RunState(
             customer_id=customer_id,
@@ -206,7 +224,8 @@ class ShopDeskAgent:
                     "max_llm_turns": config.max_llm_turns,
                     "max_tool_calls": config.max_tool_calls,
                     "effort": config.effort,
-                    "tool_names": [tool.name for tool in _TOOLS],
+                    "tool_names": [tool.name for tool in self._tools],
+                    **self._retrieval_settings(),
                 },
                 attributes={"shopdesk.customer_id": customer_id},
             )
@@ -237,7 +256,7 @@ class ShopDeskAgent:
                 max_output_tokens=config.max_output_tokens,
                 messages=tuple(state.history),  # a frozen snapshot of the conversation
                 system=config.system_prompt,
-                tools=_TOOLS,
+                tools=self._tools,
                 effort=config.effort,
             )
             response = self._llm.complete(request)
@@ -266,6 +285,23 @@ class ShopDeskAgent:
                     )
                 )
             state.history.append(Message(role="user", content=tuple(results)))
+
+    def _retrieval_settings(self) -> dict[str, JsonValue]:
+        """Present only for a RAG-enabled agent, so v1/v2 AGENT spans are unchanged."""
+        search = self._policy_search
+        if search is None:
+            return {}
+        index = search.index
+        return {
+            "policy_search": {
+                **search.settings.model_dump(),
+                "provider": index.provider,
+                "embedding_model": index.model_id,
+                "dimensions": index.dimensions,
+                "corpus_sha256": index.corpus_sha256,
+                "chunks": len(index.chunks),
+            }
+        }
 
     def _check_batch(self, response: LLMResponse, state: _RunState) -> _Stop | None:
         """Check the WHOLE batch before any tool runs: all of it runs, or none of it."""

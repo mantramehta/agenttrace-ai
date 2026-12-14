@@ -19,7 +19,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.1 | RAG knowledge base + heading chunking | done (not committed) | 2026-12-13 | [M2.1 log](#m21--knowledge-base-and-chunking) |
 | M2.2 | Embedding client + disk cache | done (not committed; no real embedding call made) | 2026-12-13 | [M2.2 log](#m22--embedding-client-and-disk-cache) |
 | M2.3 | Exact vector retrieval (NumPy cosine) | done (not committed; no API call) | 2026-12-14 | [M2.3 log](#m23--exact-vector-retrieval) |
-| M2.4–M2.8 | Agent tool + tracing, RAG checks, groundedness judge, runner, e2e | not started | | |
+| M2.4 | search_policies tool, evidence selection, retrieval spans | done (not committed; no API call) | 2026-12-14 | [M2.4 log](#m24--agent-integration-and-retrieval-tracing) |
+| M2.5–M2.8 | RAG checks, groundedness judge, runner, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1099,6 +1100,53 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.4 — Agent integration and retrieval tracing
+
+**Offline and free; no Anthropic or Voyage call, no key.** Nothing committed.
+
+**Built:**
+- `agenttrace.rag.evidence` (generic): `select_evidence(result, max_chars)` and a frozen, self-validating `RetrievalRecord` holding the search
+  settings, embedding identity, corpus fingerprint, ranked `candidates` and the `supplied` evidence (exact text). Selection: rank order, whole
+  chunks only, skip a chunk that does not fit and keep considering later ones (`exceeds_remaining_budget`); the budget counts chunk-text characters.
+  A record whose supplied items do not match its selected candidates, whose ranks/scores are out of order, or that exceeds its budget cannot be built.
+- `shopdesk.knowledge.search`: `PolicySearchSettings` (explicit `top_k` 1-10, `min_score` or None, `max_evidence_chars` >= one max chunk, no defaults),
+  `PolicySearch` (index + settings, no per-call state) and `build_policy_search`.
+- `search_policies` tool: strict `SearchPoliciesArgs` (`query` only; settings are not the model's to choose), registered in a new `RAG_REGISTRY`
+  (= the unchanged `REGISTRY` specs + `search_policies`). `ShopDeskAgent(policy_search=...)` uses it; without that argument tools, requests and
+  spans are exactly as in v1/v2. The record is stored on the call's `ToolCallOutcome.retrieval` (new optional field, `None` for other tools).
+- RETRIEVAL span under the TOOL span: query; provider, model, dimensions, corpus fingerprint, settings, tool call id and call index as attributes;
+  candidates (rank, score, ids, version, hash, supplied/omitted reason) and supplied ids as output. Supplied text is in the TOOL span output only.
+  On failure the span stores only the exception type name; the original propagates as an infrastructure error (no tool result is fabricated).
+
+**Evidence (2026-12-14, local):**
+```
+$ uv run pytest -q             1054 passed   (986 before, +28 test_rag_evidence, +40 test_shopdesk_search_policies)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 120 files already formatted
+$ uv lock --check              -> Resolved 26 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/rag src/shopdesk <new tests> -> 0 errors
+```
+Mutation checks (one change each, restored), all CAUGHT: tool content built from candidates instead of supplied; raw error text in the retrieval span;
+failure turned into an empty result; tool text truncated; zero-hit note missing; no call-id correlation; budget ignored / never consumed / boundary
+exclusive; record cross-check disabled; v1 agent given the RAG registry or tools; dispatcher dropping the retrieval record.
+
+**Backward-compatibility review (2026-12-14, before commit):** the new optional `ToolCallOutcome.retrieval` field defaults to `None`.
+Checked read-only against the real M1.8/M1.9 live evidence in the gitignored `runs/live/`: all 65 stored tool outcomes and all 43 stored
+`ShopDeskEvidence` records still validate (none has a retrieval record), and the stored `RunResult` files still load. Re-serializing an old outcome
+adds only `"retrieval": null`; no reader depends on the key set (the compare tool reads `RunResult` and `cost.json`, not outcomes), so the null is
+left as is. Unknown fields are still rejected. A retrieval-bearing trial payload (evidence + trace) passes the live persistence sanitizer without
+truncation and its stored record re-validates equal to the original. v1/v2 `config_sha256` values (`6719cb4b...`, `0db8cf3b...`) and tool definitions are
+identical to HEAD and to the hashes recorded in the real live runs. Failed retrievals stay `infrastructure_error` with no retrieval record.
+
+**Deferred to M2.7 (deliberately not done here):** the v3 (RAG) version configuration and its system prompt; constructing the retrieval dependency
+(embedding client, cache location, `PolicySearchSettings`) from configuration; per-trial runner wiring; and recording the corpus fingerprint, embedding
+model/dimensions and retrieval settings in the configuration identity (`config_sha256`) so a RAG run is tied to the exact corpus and embedding setup.
+Until then no version file enables `search_policies`, and v1/v2 hashes are unchanged.
+
+**Limitations:** no version file enables RAG yet; retrieval quality is unmeasured (fake vectors);
+the budget is in characters, not tokens; the model sees passages, never scores, and is not told that candidates were omitted; a retrieval inside a
+trial embeds the query with the provider on every call (not cached).
 
 ## M2.3 — Exact vector retrieval
 

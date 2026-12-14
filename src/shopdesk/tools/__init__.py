@@ -1,9 +1,11 @@
 """ShopDesk tools layer: the only way an LLM's tool requests reach the backend."""
 
 from shopdesk.tools.definitions import (
+    RAG_REGISTRY,
     REGISTRY,
     GetOrderArgs,
     RequestRefundArgs,
+    SearchPoliciesArgs,
     ToolCallStatus,
     ToolContext,
     ToolSpec,
@@ -19,9 +21,11 @@ from shopdesk.tools.dispatcher import (
 )
 
 __all__ = [
+    "RAG_REGISTRY",
     "REGISTRY",
     "GetOrderArgs",
     "RequestRefundArgs",
+    "SearchPoliciesArgs",
     "ToolCallAttempt",
     "ToolCallOutcome",
     "ToolCallStatus",

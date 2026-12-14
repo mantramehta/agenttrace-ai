@@ -490,6 +490,11 @@ About 10–20 synthetic policy documents, split into chunks by heading, embedded
 (model, chunk hash). Search is numpy cosine similarity. `search_policies` is a tool, so the agent decides when to retrieve, and
 retrieval spans record the query, chunk ids, and scores. **No vector DB:** about 100 chunks don't need one.
 
+**Status (M2.4):** `search_policies` exists in `RAG_REGISTRY` and is offered only to an agent constructed with a `PolicySearch`; `REGISTRY` (v1/v2) is
+unchanged. Retrieved candidates and the evidence actually supplied to the model are recorded separately (`RetrievalRecord`). **Planned for M2.7:**
+the v3 version configuration, building the retrieval dependency from configuration, per-trial runner wiring, and tying the corpus fingerprint and
+embedding configuration into the configuration identity.
+
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
 - **PostgreSQL** via SQLAlchemy 2.0 + Alembic. Tables: `agent_versions, eval_runs, case_trials, spans, assertion_results,
   judge_results`. Span payloads go in JSONB. PostgreSQL concepts are explained in §5 when introduced.

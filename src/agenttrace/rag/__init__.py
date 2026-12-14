@@ -20,6 +20,12 @@ from agenttrace.rag.embeddings import (
     EmbeddingResponseError,
     Vector,
 )
+from agenttrace.rag.evidence import (
+    RetrievalRecord,
+    RetrievedCandidate,
+    SuppliedEvidence,
+    select_evidence,
+)
 from agenttrace.rag.models import Chunk, Document
 from agenttrace.rag.retrieval import RetrievalError, SearchHit, SearchResult, VectorIndex
 from agenttrace.rag.voyage import VoyageEmbeddingClient
@@ -35,8 +41,11 @@ __all__ = [
     "EmbeddingResult",
     "Vector",
     "RetrievalError",
+    "RetrievalRecord",
+    "RetrievedCandidate",
     "SearchHit",
     "SearchResult",
+    "SuppliedEvidence",
     "VectorIndex",
     "VoyageEmbeddingClient",
     "ChunkingError",
@@ -46,4 +55,5 @@ __all__ = [
     "chunk_document",
     "corpus_sha256",
     "parse_document",
+    "select_evidence",
 ]
