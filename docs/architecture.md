@@ -384,6 +384,12 @@ original status. If the tool itself failed, that original exception stays the on
   `failed` (stated 8999, ledger 6999).
 - **LLM judges** (M2): groundedness against the chunks retrieved *in this trace*, plus broader false-claim checks.
   Judges never override deterministic critical failures.
+  **Status (M2.6):** `agenttrace.evaluation.judge` judges only verified passages the agent received (M2.5 checks must pass),
+  validates its output strictly, and produces a separate `GroundednessResult`. It is never called by the engine or an assertion.
+  `with_judge` adds it as one non-critical result through `decide_finding`, so FAILED always wins; judge failures are
+  `evaluator_error`. Wiring into runs and reports is M2.7. **Coverage limitation:** the judge chooses which claims to assess and nothing
+  checks that it chose them all, so `supported` means "the selected claims are supported" and `no_assessable_claims` is vacuous;
+  reports must show the coverage note and never present either as verified groundedness.
 - **Trials:** current models are nondeterministic, so each case runs N times and we report pass rates (M1.7).
 
 ### 3.7 Outcome taxonomy: infrastructure errors are never agent failures or passes

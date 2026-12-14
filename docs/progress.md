@@ -21,7 +21,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.3 | Exact vector retrieval (NumPy cosine) | done (not committed; no API call) | 2026-12-14 | [M2.3 log](#m23--exact-vector-retrieval) |
 | M2.4 | search_policies tool, evidence selection, retrieval spans | done (not committed; no API call) | 2026-12-14 | [M2.4 log](#m24--agent-integration-and-retrieval-tracing) |
 | M2.5 | Deterministic RAG assertions | done (not committed; no API call) | 2026-12-14 | [M2.5 log](#m25--deterministic-rag-evaluation) |
-| M2.6–M2.8 | Groundedness judge, runner (v3) wiring, e2e | not started | | |
+| M2.6 | Structured groundedness judge | done (not committed; no API call) | 2026-12-14 | [M2.6 log](#m26--structured-groundedness-judge) |
+| M2.7–M2.8 | Runner (v3) wiring, judge combination in reports, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1101,6 +1102,73 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.6 — Structured groundedness judge
+
+**Offline and free; no Anthropic or Voyage call.** Nothing committed. No existing source file changed (two new modules, one new test file).
+
+**Built:**
+- `agenttrace.evaluation.judge` (generic; never imported by the engine, the models or any assertion module, which a test checks):
+  strict `JudgeConfig` (explicit model, output tokens, `max_claims` <= 20; no default model), `GroundednessInput`, `GroundednessResult`
+  (`assessed` | `not_assessed` | `invalid_response` | `judge_error`, with a `verdict` only when assessed), `ClaimAssessment`, `JudgeCall`,
+  `GroundednessJudge.assess`, `judge_assertion` and `with_judge`.
+- `shopdesk.evaluation.groundedness.assess_groundedness(ev, judge)`: reuses the M2.5 adapter `retrieval_evidence`.
+
+**Evidence given to the judge:** only passages the agent received in this run's tool results, and only if M2.5's `retrieval_provenance`,
+`retrieval_supplied_matches_result`, `retrieval_correlation` and `retrieval_identity` all PASS and no search is failed/unrecorded. Otherwise
+`not_assessed` and no request is made. Omitted candidates and the corpus are never shown; passages from several searches in the run are pooled; a
+run with no retrieval is judged against no passages. Inputs over the bounds (8,000-char answer, 30,000 chars of passages) are not assessed, never truncated.
+
+**Judge output validation (no repair):** one JSON object of the exact schema (no code fences, no extra fields, strict types, known classifications);
+at most `max_claims`; no duplicate claims; each claim a whitespace-normalized exact substring of the final answer; every citation id one given to the judge;
+`supported`/`contradicted` cite at least one passage; `stop_reason == end_turn`; responding model == requested. Any violation invalidates the whole response.
+Verdict = most severe claim (contradicted > unsupported > uncertain > supported); no claims = `no_assessable_claims` (vacuous, not grounded).
+
+**Failures:** an `LLMError` (including `BudgetExhausted`) is `judge_error` with the exception type name only; any other exception is re-raised (a harness bug).
+The JUDGE span stores only the type name (stand-in error) and identities (answer hash, passage ids/versions/hashes, template version and hash), not texts.
+A real client's LLM span nests under the JUDGE span. Cost: the judge takes any `LLMClient`, so a `MeteredLLMClient` with its own trial key keeps judge spend
+separate (tested); `JudgeCall` records usage, response id, attempts and latency.
+
+**Combination (pure, for M2.7):** `judge_assertion` maps the result to one NON-critical `AssertionResult` (supported or vacuous -> passed, unsupported or
+contradicted -> failed, uncertain or not assessed -> insufficient, invalid or judge error -> error). `with_judge` returns a new `CaseEvaluation` whose finding
+is recomputed with the engine's `decide_finding`, so a deterministic FAILED (critical or not) can never be reversed and `critical_violation` is unchanged;
+judge failures surface as `evaluator_error`, never as agent failure.
+
+**Evidence (2026-12-14, local):**
+```
+$ uv run pytest -q             1217 passed   (1148 before, +69 test_groundedness_judge)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 128 files already formatted
+$ uv lock --check              -> Resolved 26 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/evaluation src/shopdesk <new tests> -> 0 errors
+```
+Mutation checks (one change each, restored), 16, all CAUGHT: fabricated citations, claims absent from the answer, verdicts without a cited passage, interrupted
+responses, another responding model, `max_claims`, duplicates, skipped evidence verification, ignored unrecorded searches, altered passage text, swapped
+severity, judge failure as agent failure, judge made critical, judge alone deciding the finding, raw provider error text on the span, answer bound.
+
+**Pre-commit review (2026-12-14):**
+1. *Claim coverage and wording:* the judge selects the claims, and nothing independent checks that it selected all of them. A `supported` verdict therefore means only "the claims the
+   judge selected are supported". `judge_assertion` now says so in its explanation (`the N claim(s) the judge selected are supported; ...`), carries `claims_selected` and a fixed
+   `COVERAGE_NOTE` in `actual`, and non-supported verdicts are worded "over its N selected claim(s)". `no_assessable_claims` stays `vacuous` ("not verified groundedness") and can never be
+   worded or counted as verified. Tests (and mutations) pin the wording. Claim completeness is deliberately NOT solved with a second judge; it stays a documented limitation.
+2. *Output integrity:* confirmed unchanged: every cited id must be a passage given to the judge (built from the verified, received evidence); unsupported/contradicted/uncertain keep their
+   meanings (contradicted and supported must name a passage; silence is unsupported); malformed or incomplete responses are `invalid_response`, never an assessment.
+3. *Authority:* a deterministic critical failure stays FAILED and critical under all six judge results (supported, vacuous, contradicted, not assessed, judge error, invalid). Judge
+   infrastructure failures become `evaluator_error`, never agent failure. The 43 stored real M1 evidence records and 7 scripted reference runs evaluate byte-identically (same hash as
+   before M2.6).
+4. *Cost and tracing:* a failed judge request through `MeteredLLMClient` is recorded as unknown at the worst-case bound for every possible attempt (never free); a budget refusal or a judge
+   model the meter was not budgeted for is a `judge_error` with no request sent and no spend; judge and agent spend stay separate under their own trial keys. Model-written free text (claim,
+   explanation) is stored raw in memory and is redacted by the existing `sanitize` when persisted (tested with a known secret). No raw provider error text or key reaches a result or span.
+
+**Reporting guidance (dashboard and M2.7):** always show the coverage note beside a groundedness verdict, and never render `supported` as "answer verified" or `no_assessable_claims` as a pass of
+any kind; show `not_assessed`, `invalid_response` and `judge_error` as their own states, not as agent results; count judge outcomes separately from deterministic ones and keep the existing
+deterministic finding as the headline. M2.7 wiring notes: a `CostMeter` budgets exactly one model, so a judge on a different model than the agent needs its own meter (or the same model); give the
+judge its own trial key; persist the sanitized `GroundednessResult` as a separate artifact next to the evaluation.
+
+**Limitations (for M2.7/M2.8):** claim selection is the judge's: an omitted claim cannot be detected (no independent extractor), so `supported` means "the
+selected claims are supported"; very short claim fragments are accepted if they occur in the answer; the judge is not yet called by any run, report or suite
+(M2.7 wires it, chooses the judge model and budget and records results); judge quality is unmeasured (fake judge only); the judge model is the same provider
+as the agent (separate request and instructions, not an independent vendor).
 
 ## M2.5 — Deterministic RAG evaluation
 
