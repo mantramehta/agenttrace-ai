@@ -18,7 +18,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.9 | v2 + measured comparison | done (live v1-vs-v2: no regression observed) | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
 | M2.1 | RAG knowledge base + heading chunking | done (not committed) | 2026-12-13 | [M2.1 log](#m21--knowledge-base-and-chunking) |
 | M2.2 | Embedding client + disk cache | done (not committed; no real embedding call made) | 2026-12-13 | [M2.2 log](#m22--embedding-client-and-disk-cache) |
-| M2.3–M2.8 | Retrieval, agent tool, RAG checks, groundedness judge, runner, e2e | not started | | |
+| M2.3 | Exact vector retrieval (NumPy cosine) | done (not committed; no API call) | 2026-12-14 | [M2.3 log](#m23--exact-vector-retrieval) |
+| M2.4–M2.8 | Agent tool + tracing, RAG checks, groundedness judge, runner, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1098,6 +1099,46 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.3 — Exact vector retrieval
+
+**Offline and free; no API call, no key.** Nothing committed. Only M2.1/M2.2 file touched: exports in `agenttrace/rag/__init__.py`.
+
+**Built (`agenttrace.rag.retrieval`):** `VectorIndex.build(chunks, client, cache)` embeds through `EmbeddingCache` (cached chunks cost no
+provider call), validates every vector and keeps unit-length rows in a read-only NumPy matrix. `index.search(query, top_k=, min_score=)`
+embeds the query with `client.embed_query`, scores all rows with one matrix product and returns a `SearchResult` of `SearchHit`s
+(rank, cosine score, and the full `Chunk`: chunk id, doc id and version, heading path, content hash, text). It also carries provider, model,
+dimensions and `corpus_sha256`. `numpy>=2.1,<3` added (locked 2.5.5; the only package added to `uv.lock`).
+
+**Decisions:**
+- Scores are cosine in [-1, 1], rounded to 12 decimals so float noise cannot reorder mathematically equal rows. Order: score descending, then `chunk_id` ascending.
+- `min_score` is a cosine value in [-1, 1] and inclusive; `None` = no threshold; no default is recommended (70 or NaN is rejected). The threshold is applied before `top_k`.
+- Outcomes: matches; zero matches (`hits == ()`, success); provider failure (`EmbeddingProviderError`/`EmbeddingResponseError`, unchanged); unusable index or vector (`RetrievalError`:
+  empty corpus, duplicate chunk ids, zero-length document or query vector). Bad arguments (blank query, `top_k`, `min_score`) are `ValueError` raised before any query embedding.
+- Hits are candidates only; choosing what the LLM sees is M2.4.
+
+**Evidence (2026-12-14, local):**
+```
+$ uv run pytest -q             986 passed             (937 before, +44 in test_rag_retrieval, +5 in M2.1/M2.3 fingerprint tests)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 116 files already formatted
+$ uv lock --check              -> Resolved 26 packages  (+numpy)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe <rag + new tests> -> 0 errors
+```
+Mutation checks (one change each, restored), all CAUGHT: tie-break removed, rounding removed, query/documents not normalized, zero document/query vector
+allowed, threshold exclusive, `top_k` ignored, `min_score` range unchecked, bool `top_k`, duplicate ids, empty corpus, blank query, writable matrix, no clipping.
+(Not exercised: the `+ 0.0` that turns -0.0 into 0.0; cosmetic.)
+
+**Pre-commit review fix (2026-12-14):** `corpus_sha256` (M2.1) hashed chunk id + content hash only, and the content hash ignores the document
+version by design (so cached embeddings survive version bumps). A version-only change therefore left the corpus fingerprint unchanged, so it could not say
+which document versions a retrieval used. It now covers chunk id + document version + content hash. The cache is unaffected (keyed by content hash). One
+M2.1 assertion changed accordingly (version bump: chunk hashes equal, corpus fingerprint different). Also confirmed: a zero-hit `SearchResult` keeps query,
+top_k, min_score, provider, model, dimensions and corpus fingerprint (now asserted), and the fingerprint is independent of chunk order (tested at index level).
+Final: 986 tests passed.
+
+**Limitations:** the index lives in memory and is rebuilt per process (document vectors come from the cache); every chunk is scored on every search (fine for
+about 100 chunks); the ShopDesk-corpus test uses hash-based fake vectors, so it checks mechanics, not retrieval quality, which has not been measured with a real model;
+the real Voyage adapter is still untested against the live service.
 
 ## M2.2 — Embedding client and disk cache
 

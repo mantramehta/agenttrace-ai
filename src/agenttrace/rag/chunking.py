@@ -109,6 +109,11 @@ def build_chunks(documents: Iterable[Document]) -> tuple[Chunk, ...]:
 
 
 def corpus_sha256(chunks: Iterable[Chunk]) -> str:
-    """One hash for 'which exact corpus was used', for later tracing. Order-independent."""
-    lines = sorted(f"{c.chunk_id}:{c.content_sha256}" for c in chunks)
+    """One hash for 'which exact corpus was used', for later tracing. Order-independent.
+
+    It covers each chunk's id, its document version and its content hash. Unlike the content hash
+    alone, a version-only change gives a new fingerprint (the evidence version differs), while
+    the embedding cache, keyed by content hash, still reuses the vectors.
+    """
+    lines = sorted(f"{c.chunk_id}:{c.doc_version}:{c.content_sha256}" for c in chunks)
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()

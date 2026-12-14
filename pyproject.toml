@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 # Runtime dependencies are added only when a milestone needs them.
 # pydantic: trace/span models (M1.1). anthropic: the single LLM adapter (M1.4).
+# numpy: exact cosine search over a few hundred vectors (M2.3); no vector database.
 # Version files use stdlib tomllib (M1.8), so pyyaml is not needed; suites stay in Python.
 dependencies = [
     "anthropic>=2.17,<3",
+    "numpy>=2.1,<3",
     "pydantic>=2.10",
 ]
 

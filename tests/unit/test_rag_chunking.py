@@ -125,11 +125,23 @@ def test_editing_one_section_changes_only_that_hash_and_keeps_ids() -> None:
     assert {c.doc_version for c in after} == {2}
 
 
-def test_version_bump_alone_keeps_hashes_so_cached_embeddings_stay_valid() -> None:
+def test_version_bump_alone_keeps_chunk_hashes_so_cached_embeddings_stay_valid() -> None:
     v1 = chunk_document(doc(BODY, version=1))
     v2 = chunk_document(doc(BODY, version=2))
     assert [c.content_sha256 for c in v1] == [c.content_sha256 for c in v2]
-    assert corpus_sha256(v1) == corpus_sha256(v2)
+
+
+def test_version_bump_changes_the_corpus_fingerprint() -> None:
+    """The fingerprint names the evidence version, even when no text changed."""
+    v1 = chunk_document(doc(BODY, version=1))
+    v2 = chunk_document(doc(BODY, version=2))
+    assert corpus_sha256(v1) != corpus_sha256(v2)
+    assert corpus_sha256(v2) == corpus_sha256(chunk_document(doc(BODY, version=2)))
+
+
+def test_corpus_fingerprint_changes_when_a_chunk_is_added_or_removed() -> None:
+    chunks = chunk_document(doc(BODY))
+    assert corpus_sha256(chunks) != corpus_sha256(chunks[:-1])
 
 
 def test_corpus_hash_changes_with_content_and_ignores_order() -> None:
@@ -240,3 +252,11 @@ def test_parse_error_does_not_echo_document_content() -> None:
     with pytest.raises(DocumentError) as info:
         parse_document(raw, "bad.md")
     assert "SECRET-BODY" not in str(info.value)
+
+
+def test_corpus_fingerprint_includes_chunk_ids() -> None:
+    """Same title, text and version under another doc_id is different evidence to cite."""
+    a = chunk_document(doc(BODY, doc_id="doc-a"))
+    b = chunk_document(doc(BODY, doc_id="doc-b"))
+    assert [c.content_sha256 for c in a] == [c.content_sha256 for c in b]
+    assert corpus_sha256(a) != corpus_sha256(b)

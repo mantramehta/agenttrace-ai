@@ -1,7 +1,7 @@
 """Generic retrieval building blocks: documents, heading-based chunks, stable ids.
 
 Nothing here knows about any particular agent or corpus. Embedding clients and the disk
-cache live here too; vector search comes in a later milestone.
+cache live here too; exact vector search is in `retrieval.py`.
 """
 
 from agenttrace.rag.cache import EmbeddingCache, EmbeddingResult
@@ -21,6 +21,7 @@ from agenttrace.rag.embeddings import (
     Vector,
 )
 from agenttrace.rag.models import Chunk, Document
+from agenttrace.rag.retrieval import RetrievalError, SearchHit, SearchResult, VectorIndex
 from agenttrace.rag.voyage import VoyageEmbeddingClient
 
 __all__ = [
@@ -33,6 +34,10 @@ __all__ = [
     "EmbeddingResponseError",
     "EmbeddingResult",
     "Vector",
+    "RetrievalError",
+    "SearchHit",
+    "SearchResult",
+    "VectorIndex",
     "VoyageEmbeddingClient",
     "ChunkingError",
     "Document",
