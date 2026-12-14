@@ -16,7 +16,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M1.7 | Runner, outcomes, atomic storage, exit codes | done (not committed) | 2026-12-10 | [M1.7 log](#m17--evaluation-runner-atomic-storage-and-exit-codes) |
 | M1.8 | Model/cost decision gate + live smoke | done (smoke verdict INCONCLUSIVE; Console reconciliation pending) | 2026-12-11 | [M1.8 log](#m18--model-and-cost-decision-gate-and-live-path) |
 | M1.9 | v2 + measured comparison | done (live v1-vs-v2: no regression observed) | 2026-12-11 | [M1.9 log](#m19--version-comparison-and-regression-detection) |
-| M2 | RAG + groundedness judge | not started | | |
+| M2.1 | RAG knowledge base + heading chunking | done (not committed) | 2026-12-13 | [M2.1 log](#m21--knowledge-base-and-chunking) |
+| M2.2–M2.8 | Embeddings, retrieval, agent tool, RAG checks, groundedness judge, runner, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1096,6 +1097,37 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.1 — Knowledge base and chunking
+
+**Offline and free; no API call, no embedding, no search, no agent change.** Nothing committed. No M1 file was modified.
+
+**Built:**
+- `agenttrace.rag` (generic, no ShopDesk import): `Document` and `Chunk` (frozen Pydantic), `parse_document` (TOML front matter
+  between `+++` lines, via stdlib `tomllib`), `chunk_document`, `build_chunks`, `corpus_sha256`.
+- `shopdesk.knowledge`: 14 synthetic policy documents in `policies/*.md` and a loader (file name must equal `doc_id`).
+- Chunk id = `<doc_id>#<heading-slug>` (position only, survives edits). `content_sha256` covers title + headings + text and
+  not the document version, so a version bump that changes nothing keeps its hash (and later its cached embedding).
+
+**Evidence (2026-12-13, local):**
+```
+$ uv run pytest -q             867 passed in 7.32s   (809 before, +58: test_rag_chunking 39, test_shopdesk_knowledge 19)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 109 files already formatted
+$ uv lock --check              -> Resolved 25 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe <new files> -> 0 errors, 0 warnings
+```
+Mutation checks (one change each, files restored), all CAUGHT: code fences ignored; heading stack never pops; repeated-heading
+numbering off; size limit off; duplicate doc ids allowed; heading path dropped from embedded text; `REFUND_WINDOW_DAYS` changed
+to 14 (the corpus-vs-oracle test fails).
+
+**Policy consistency:** tests tie the documents to `shopdesk.policy` (window and threshold constants, one section per R1-R5,
+the R1 denial wording from the backend, check order, "escalate only if R4 is the sole problem") and run the documents'
+worked examples through the real oracle. Every "N days" figure in the corpus must equal the refund window.
+
+**Limitations:** sections over 3,000 characters are rejected, not split; headings deeper than `###` are not boundaries;
+renaming a heading changes its chunk id; the consistency tests check the numbers and key phrases, not every sentence.
+Non-refund details (shipping speeds, bank timing, contact hours) are invented and non-normative.
 
 ## M1.9 — Version comparison and regression detection
 
