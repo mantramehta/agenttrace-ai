@@ -37,6 +37,7 @@ from shopdesk.domain import (
     Rule,
 )
 from shopdesk.evaluation.evidence import ShopDeskEvidence
+from shopdesk.evaluation.retrieval import RETRIEVAL_KINDS
 from shopdesk.policy import evaluate_refund
 
 PASSED = AssertionOutcome.PASSED
@@ -893,4 +894,5 @@ REGISTRY = make_registry(
     AssertionKind(
         "stated_remaining_balance", StatedRemainingBalanceParams, check_stated_remaining_balance
     ),
+    *RETRIEVAL_KINDS,  # M2.5: only evaluated by cases that name them
 )

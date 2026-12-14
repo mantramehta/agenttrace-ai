@@ -20,7 +20,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.2 | Embedding client + disk cache | done (not committed; no real embedding call made) | 2026-12-13 | [M2.2 log](#m22--embedding-client-and-disk-cache) |
 | M2.3 | Exact vector retrieval (NumPy cosine) | done (not committed; no API call) | 2026-12-14 | [M2.3 log](#m23--exact-vector-retrieval) |
 | M2.4 | search_policies tool, evidence selection, retrieval spans | done (not committed; no API call) | 2026-12-14 | [M2.4 log](#m24--agent-integration-and-retrieval-tracing) |
-| M2.5–M2.8 | RAG checks, groundedness judge, runner, e2e | not started | | |
+| M2.5 | Deterministic RAG assertions | done (not committed; no API call) | 2026-12-14 | [M2.5 log](#m25--deterministic-rag-evaluation) |
+| M2.6–M2.8 | Groundedness judge, runner (v3) wiring, e2e | not started | | |
 | M3 | PostgreSQL + API + compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
@@ -1100,6 +1101,65 @@ reconciliation recorded here.
   so the calculated cost is not yet compared with the billed amount.
 - **Limitations:** one trial establishes nothing about the model's reliability. No further paid experiments are authorized
   yet; M1.9 will need its own approval and budget. Original evaluation artifacts and verdicts are unchanged.
+
+## M2.5 — Deterministic RAG evaluation
+
+**Offline and free; no Anthropic or Voyage call.** Nothing committed. Existing files touched: only `shopdesk/evaluation/assertions.py` (2 lines: the new
+kinds are added to the existing `REGISTRY`). The engine, models, finding precedence and all M1 assertions are unchanged.
+
+**Built:**
+- `agenttrace.evaluation.retrieval` (generic; imports no domain package; not re-exported from `agenttrace.evaluation` to avoid an import cycle through `rag`):
+  a small `RetrievalEvidence` view and eight checks, wrapped by `retrieval_assertion_kinds(adapter)` as ordinary `AssertionKind`s.
+- `shopdesk.evaluation.retrieval`: the adapter (reads `ShopDeskEvidence` only: tool attempts, outcomes with their `RetrievalRecord`, the model's full tool-call
+  arguments, and the tool result the model actually received from the conversation history) and the application's exact citation syntax.
+
+**Assertion kinds:** `retrieval_performed` (min_searches), `retrieval_succeeded`, `retrieval_provenance`, `retrieval_supplied_matches_result`,
+`retrieval_identity` (optional pinned corpus/provider/model/dimensions), `retrieval_correlation`, `citations_supplied` (require_citation),
+`required_evidence` (chunk_ids, level candidates|supplied). A case evaluates only the kinds it names, so retrieval is never required implicitly.
+
+**Rules (same as the M1 ShopDesk assertions):** a proven violation is FAILED (a citation naming evidence the model never received; required evidence not
+supplied on a complete run). Expected-but-absent is FAILED on a complete run and INSUFFICIENT_EVIDENCE on an incomplete one. Records that contradict each
+other (hash mismatch, supplied chunk that is not a candidate, tool result differing from the record, wrong query, one chunk with two versions, two corpora in one run)
+are INSUFFICIENT_EVIDENCE, never repaired. A retrieval infrastructure error is INSUFFICIENT (not agent behavior) and is distinct from a successful zero-hit search, which passes.
+
+**Retrieved vs supplied:** availability to the model is decided from the tool result the model received, not from the record's own claim. An omitted candidate is never supporting
+evidence: citing it fails, and `required_evidence` at level `supplied` fails for it (level `candidates` passes). Supplied text is re-hashed with the same `Chunk` formula and
+compared with its recorded hash.
+
+**Citations:** exact syntax `[policy:<chunk_id>]`; nothing else is a citation (bare ids, other brackets, other case are not). A marker naming an unknown id is still an explicit citation
+and fails. No citation passes but is marked `vacuous` (silence is not support) unless `require_citation`. Existence only: whether a cited passage supports the claim is M2.6.
+
+**Evidence (2026-12-14, local):**
+```
+$ uv run pytest -q             1148 passed   (1054 before: +83 test_rag_assertions, +11 test_evaluation_retrieval)
+$ uv run ruff check .          -> All checks passed!
+$ uv run ruff format --check . -> 125 files already formatted
+$ uv lock --check              -> Resolved 26 packages  (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe <new files>  -> 0 errors in new code
+```
+Pyright over all of `src` still reports 2 errors in `agenttrace/llm/anthropic_client.py:380,382` (span output typing); identical on committed HEAD, not touched here.
+Mutation checks (one change each, restored), 22, all CAUGHT: omitted/fabricated citations unflagged; citations trusting the record instead of the received result; hash recheck, candidate-subset
+check, received-vs-record comparison, query correlation and duplicate-call-index checks removed; unrecorded searches ignored (two places); infrastructure error turned into FAILED;
+missing evidence always FAILED; level swapped; pinned identity or `require_citation` ignored; zero hits uncounted; adapter dropping the final text, mistyping infrastructure errors,
+ignoring the outcome/received mismatch or records on other tools, accepting bare ids as citations, or not reading the requested query.
+
+**Found by self-review while writing the tests:** (1) with a "succeeded" call whose record was missing, `citations_supplied` and `required_evidence` first reported FAILED ("never
+retrieved", "no retrieval was performed"); absence is unprovable when a search has no usable record, so both are now INSUFFICIENT_EVIDENCE. (2) One duplicate-index mutation survived until the
+test isolated that rule.
+
+**Pre-commit review (2026-12-14):**
+1. *Citation source:* citations come only from the final response (`final_text`, set only for a completed run). Markers in an intermediate model message or inside a tool result are ignored (tested, including that an
+   earlier valid marker does not rescue a bad final one).
+2. *Multiple searches / trials:* evidence supplied by an earlier successful search in the same run is citable (tested: search 1 supplies alpha, search 2 gamma; beta, supplied by neither, fails). Evidence never crosses
+   trials: each evaluation reads one `ShopDeskEvidence` and the adapter and checks hold no state (tested: trial B citing what only trial A supplied fails, and A is unchanged afterwards).
+3. *No accidental PASSED:* a probe over nine corruptions found one gap: `retrieval_correlation` passed when the only search calls had failed or were rejected (nothing to correlate). It now needs at least one retrieval
+   (INSUFFICIENT otherwise). A case naming all eight kinds never ends PASSED under any of nine corruptions (record removed, result never received, query/text/supplied/corpus tampered, wrong outcome status), while the uncorrupted control passes. A proven critical failure stays FAILED (tested earlier).
+4. *M1 unchanged:* the 43 real stored M1.8/M1.9 evidence records and all 7 scripted reference runs, re-evaluated with the committed HEAD code and with the working tree, give byte-identical `CaseEvaluation`s (same hash).
+
+**Limitations (for M2.6 and M2.7):** citations are checked for existence in supplied evidence, not for whether the passage supports the claim; the citation syntax is not yet instructed by any
+prompt (the v3 prompt and the tool note arrive in M2.7, where the `[policy:...]` form must be taught); no suite case uses these kinds yet; evidence from a run built without retrieval makes
+`retrieval_*` checks INSUFFICIENT or FAILED only if a case names them; `required_evidence` treats a missing required chunk as an agent-side failure (it cannot tell a retriever regression from a bad
+query, which is the point of a regression test).
 
 ## M2.4 — Agent integration and retrieval tracing
 
