@@ -1,0 +1,26 @@
+# Local development PostgreSQL only. Credentials come from your untracked .env (see .env.example);
+# there is deliberately no default password. Start: docker compose up -d --wait
+# Not used by CI, tests that run by default, or any deployment.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: ${AGENTTRACE_DB_NAME:?set AGENTTRACE_DB_NAME in .env}
+      POSTGRES_USER: ${AGENTTRACE_DB_USER:?set AGENTTRACE_DB_USER in .env}
+      POSTGRES_PASSWORD: ${AGENTTRACE_DB_PASSWORD:?set AGENTTRACE_DB_PASSWORD in .env}
+    ports:
+      # Loopback only: the development database is not reachable from other machines.
+      - "127.0.0.1:${AGENTTRACE_DB_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18+ images keep data in a version-specific subdirectory of this path.
+      - agenttrace_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  agenttrace_pgdata:

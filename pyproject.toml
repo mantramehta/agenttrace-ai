@@ -8,10 +8,15 @@ requires-python = ">=3.12"
 # pydantic: trace/span models (M1.1). anthropic: the single LLM adapter (M1.4).
 # numpy: exact cosine search over a few hundred vectors (M2.3); no vector database.
 # Version files use stdlib tomllib (M1.8), so pyyaml is not needed; suites stay in Python.
+# sqlalchemy + psycopg (Psycopg 3, binary build so Windows needs no libpq) + alembic: PostgreSQL
+# persistence (M3). Alembic is added with the database stack but not used until migrations exist.
 dependencies = [
+    "alembic>=1.14,<2",
     "anthropic>=2.17,<3",
     "numpy>=2.1,<3",
+    "psycopg[binary]>=3.2,<4",
     "pydantic>=2.10",
+    "sqlalchemy>=2.0,<3",
 ]
 
 [dependency-groups]
@@ -30,9 +35,12 @@ packages = ["src/agenttrace", "src/shopdesk"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["live: calls paid LLM APIs; requires ANTHROPIC_API_KEY"]
-# Live tests are excluded by default; run them explicitly with `-m live`.
-addopts = "-m 'not live' --strict-markers"
+markers = [
+    "live: calls paid LLM APIs; requires ANTHROPIC_API_KEY",
+    "postgres: needs a running PostgreSQL configured through AGENTTRACE_DB_* (local only)",
+]
+# Live and postgres tests are excluded by default; run them with `-m live` / `-m postgres`.
+addopts = "-m 'not live and not postgres' --strict-markers"
 
 [tool.ruff]
 line-length = 100

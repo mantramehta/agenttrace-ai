@@ -16,7 +16,7 @@ def test_the_ci_workflow_has_no_secrets_no_key_and_no_live_command() -> None:
 
 def test_the_default_pytest_run_excludes_live_tests_and_none_exist_yet() -> None:
     config = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "-m 'not live'" in config
+    assert "-m 'not live and not postgres'" in config  # M3.1: real-database tests are opt-in too
     marked = [
         str(p.relative_to(ROOT))
         for p in (ROOT / "tests").rglob("*.py")

@@ -24,10 +24,81 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.6 | Structured groundedness judge | done (not committed; no API call) | 2026-12-14 | [M2.6 log](#m26--structured-groundedness-judge) |
 | M2.7 | v3 RAG version, runner wiring, judge integration, budgets, reporting | done (not committed; no API call) | 2026-12-14 | [M2.7 log](#m27--versioned-rag-execution-and-reporting) |
 | M2.8 | End-to-end verification | Phase A (offline preflight) done, not committed; Phase B (first real v3 smoke) awaits explicit approval | 2026-12-14 | [M2.8 log](#m28--end-to-end-verification-and-live-preflight) |
-| M3 | PostgreSQL + API + compare | not started | | |
+| M3.1 | PostgreSQL infrastructure: dependencies, settings, engine/sessions, connectivity check | done and verified against a real PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.1 log](#m31--postgresql-infrastructure) |
+| M3.2+ | Schema, migrations, persistence, API, compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
 | M6 | Read-only deployment + docs | not started | | |
+
+## M3.1 — PostgreSQL infrastructure
+
+**Built:** `src/agenttrace/db/` (generic; imports nothing from shopdesk, the provider adapters or RAG), `docker-compose.yml`
+(one `postgres:18` service), `.env.example` entries, and four test files. No tables, migrations, persistence, API or frontend.
+
+| File | Purpose |
+|---|---|
+| `db/config.py` | `DatabaseSettings.from_env()`: `AGENTTRACE_DB_HOST` (default `localhost`), `_PORT` (default 5432), `_NAME`, `_USER`, `_PASSWORD` (the last three required). Password is a `SecretStr`. |
+| `db/engine.py` | `Database`: one `Engine` (bounded `QueuePool`, `pool_pre_ping`, 5 s connect timeout) and `db.session()`, a context manager. |
+| `db/check.py` | `python -m agenttrace.db.check`: one `SELECT 1`, exit 0 reachable / 1 unreachable / 2 configuration error. |
+| `docker-compose.yml` | Dev database only: named volume, `pg_isready` health check, bound to `127.0.0.1`, credentials from `.env` with no default password. |
+
+**Decisions:**
+- **Separate settings, not `DATABASE_URL`.** Compose reads the same variables, and the URL is built with `sqlalchemy.engine.URL.create`,
+  which percent-encodes the password, so special characters need no manual escaping (tested with `P@ss/w:rd#1%?&=`). This replaces the
+  empty `DATABASE_URL=` placeholder in `.env.example`. If M6 hosting only supplies a URL, parsing one is a small later addition.
+- **Secrets never reach messages.** Configuration errors name the variable only (`from None`, because pydantic errors echo input). Connection
+  failures are rewritten from the server's SQLSTATE (auth failed / unknown database / no response); the driver's own text, which can
+  include the user name, is dropped and not chained. The output has `host:port/dbname` but not the user or password.
+- **Sessions:** one per independent operation, never shared or global. Nothing commits unless the caller calls `session.commit()`;
+  an exception rolls back, and `close()` always runs, even if the rollback itself fails. `expire_on_commit=False`.
+- **No connection at import or construction.** Tested in a fresh interpreter in which every connect call is fatal.
+- **Dependencies:** `sqlalchemy>=2.0,<3` (resolved **2.1.10**, a 2.x release), `psycopg[binary]>=3.2,<4` (3.3.10; the binary build bundles
+  libpq, which Windows lacks), `alembic>=1.14,<2` (1.20.1, requested now, not imported until migrations exist). No FastAPI.
+- **PostgreSQL 18** (`postgres:18`; 18 images keep data under `/var/lib/postgresql/<major>`, so the volume mounts at that parent).
+- **Test marker `postgres`**, excluded by default (`-m 'not live and not postgres'`); selecting it with no server **fails**, never skips.
+  `test_ci_offline.py` was updated for the new addopts string; CI is otherwise unchanged and still offline.
+
+**Environment:** Windows 11. On 2026-12-15 Docker was absent, so the first verification was offline only. Docker Desktop (Engine 29.10.2,
+Compose v5.8.1, WSL2) was then installed by the user, and the stack was verified for real (below).
+
+**Evidence (2026-12-15, local):**
+
+```
+$ uv run pytest -q                       -> 1357 passed, 4 deselected in 48.69s   (1311 before M3.1 + 46 new; 4 = postgres tests)
+$ uv run ruff check .                    -> All checks passed!
+$ uv run ruff format --check .           -> 146 files already formatted
+$ uv lock --check                        -> Resolved 33 packages in 1ms
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/db tests/unit/test_db_*.py tests/unit/test_ci_offline.py
+                                         -> 0 errors, 0 warnings, 0 informations
+$ uv run python -m agenttrace.db.check   -> configuration error: missing required environment variable(s): AGENTTRACE_DB_NAME,
+                                            AGENTTRACE_DB_USER, AGENTTRACE_DB_PASSWORD        (exit 2)
+$ (config set, 127.0.0.1:1, nothing listening) python -m agenttrace.db.check
+                                         -> FAILED: cannot connect to PostgreSQL at 127.0.0.1:1/x: no response from the server
+                                            (is PostgreSQL running? check host and port) [OperationalError]   (exit 1)
+$ uv run pytest -m postgres -q           -> 4 errors (DatabaseConfigurationError: no AGENTTRACE_DB_* set); no server available
+```
+
+Mutation checks (one change each, files restored): no rollback on error; session never closed; auto-commit added; pre-ping off; driver
+error chained; driver text put in the message; input values put in the configuration error: all CAUGHT. A no-op control survived, as expected.
+
+**Real PostgreSQL verification (2026-12-15, after Docker was installed).** No compose changes were needed. The volume mounts at
+`/var/lib/postgresql` and PGDATA is `/var/lib/postgresql/18/docker`, as the 18 image expects.
+
+```
+$ docker compose config                   (no .env)  -> refuses: "required variable AGENTTRACE_DB_NAME is missing a value"
+$ docker compose up -d --wait             -> agenttrace-ai-postgres-1 Healthy
+$ docker compose ps                       -> postgres Up (healthy)  127.0.0.1:5432->5432/tcp
+$ uv run --env-file .env python -m agenttrace.db.check
+                                          -> OK: PostgreSQL 18.7 reachable at localhost:5432/agenttrace_dev   (exit 0)
+$ uv run --env-file .env pytest -m postgres -v
+                                          -> 4 passed, 1357 deselected in 14.08s
+$ docker compose restart postgres; check  -> OK: PostgreSQL 18.7 reachable ... (named volume kept)
+```
+The limitation about unverified real-server behavior no longer applies to the rollback and DDL tests. Authentication-failure and unknown-database
+messages are still tested only with simulated driver errors.
+
+**Limitations:** authentication-failure and unknown-database messages are tested only with simulated driver errors. The test-suite network guard covers Python
+sockets, not libpq, so the `-m postgres` tests rely on discipline (only `SELECT 1`, temporary tables and catalog lookups).
 
 ## M0 — Repository setup
 

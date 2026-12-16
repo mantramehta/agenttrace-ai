@@ -536,6 +536,8 @@ run passed: 15 of 15 checks, with three policy claims supported. The saved faile
 retrieval ranking was close (the right passage ranked first in one run and second in the other), and the judge covered only the claims it selected.
 
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
+- **Foundation (M3.1, done):** `agenttrace.db` provides settings from `AGENTTRACE_DB_*` variables, one `Database` (engine + pool) per process, and one
+  short-lived session per operation that commits only when asked. Tables and migrations come next.
 - **PostgreSQL** via SQLAlchemy 2.0 + Alembic. Tables: `agent_versions, eval_runs, case_trials, spans, assertion_results,
   judge_results`. Span payloads go in JSONB. PostgreSQL concepts are explained in §5 when introduced.
 - **FastAPI:** read-only endpoints (`/runs`, `/runs/{id}`, trial trace, `/compare`).
