@@ -25,10 +25,69 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M2.7 | v3 RAG version, runner wiring, judge integration, budgets, reporting | done (not committed; no API call) | 2026-12-14 | [M2.7 log](#m27--versioned-rag-execution-and-reporting) |
 | M2.8 | End-to-end verification | Phase A (offline preflight) done, not committed; Phase B (first real v3 smoke) awaits explicit approval | 2026-12-14 | [M2.8 log](#m28--end-to-end-verification-and-live-preflight) |
 | M3.1 | PostgreSQL infrastructure: dependencies, settings, engine/sessions, connectivity check | done and verified against a real PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.1 log](#m31--postgresql-infrastructure) |
-| M3.2+ | Schema, migrations, persistence, API, compare | not started | | |
+| M3.2 | Relational schema: typed SQLAlchemy ORM models (no migrations, no persistence) | done; constraints verified against PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.2 log](#m32--relational-schema-and-orm-models) |
+| M3.3+ | Migrations, persistence, API, compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
 | M6 | Read-only deployment + docs | not started | | |
+
+## M3.2 — Relational schema and ORM models
+
+**Built:** `src/agenttrace/db/models.py`: eight typed SQLAlchemy 2.x models (`DeclarativeBase`, `Mapped`, `mapped_column`). The full design is in
+architecture §5.1. No migration, no JSON-to-ORM mapping, no rows written, no API. The models are not exported from `agenttrace.db`, so importing
+the database package does not load the evaluation modules.
+
+**Inspected first (read only):** `RunResult`/`TrialResult`/`CaseEvaluation`/`AssertionResult`, `Trace`/`Span`, `GroundednessResult`/`JudgeCall`,
+`CallCost`/`UsageCost`, version config hashing, and the 5 real runs in `runs/live/`: manifests, run results, 45 trial records and cost files,
+including the two M2.8 v3 runs. Findings that shaped the schema:
+- The version identity (`plan.version`, `plan.config_sha256`) is in `manifest.json` and in each trial record, **not** in the run result file.
+- The two real v3 runs have **different** `config_sha256` values, so a version is keyed by its hash, not its name.
+- A RAG trial has two traces with separate `trace_id`s: the agent trace and the judge trace (`judge_trace`).
+- The run result holds only a `TraceSummary` (counts); full traces, ledger, groundedness and per-call costs are in the trial records.
+- Costs are decimal strings with up to 8 places; tokens are `None` when not reported; an unpriced call has `usd: null` with a reason.
+- All 47 trace IDs and 236 span IDs are unique across runs, and every parent is in its own trace (checked with a read-only script).
+
+**Tables:** `agent_versions`, `evaluation_runs`, `run_cases`, `trials`, `traces`, `spans`, `assertion_results`, `judge_results`.
+
+**Decisions** (details in architecture §5.1 and §4):
+- Existing IDs are the primary keys. Only trials get a surrogate `bigint`, with `UNIQUE (run_id, case_id, trial_index)`.
+- No `case_results` table, because there is no per-case result in the data. `run_cases` holds the plan, so incomplete runs keep their unrun cases.
+- Cross-row integrity uses composite foreign keys: a trial references a planned case (with its position), a span's parent is in the same trace,
+  and a judge result's trace is in the same trial. The last two are deferred to commit.
+- Statuses are TEXT + CHECK generated from the Python enums. Only `provider_run` may be stored. Money is unscaled `NUMERIC`, and NULL is never zero.
+- **Change found by the real-database tests:** the judge-trace key had to be made deferrable, because the ORM inserted `judge_results`
+  before `traces` (the link is view-only). Without this, M3.4 would have failed on its first RAG trial.
+
+**Tests:** `test_db_models.py` (29, offline, metadata only) and `test_db_schema_postgres.py` (58, marker `postgres`). Every PostgreSQL test builds
+the schema in a new, randomly named schema inside one transaction that is always rolled back. A final test confirms that no `m32_test_*`
+schema and no table in `public` remain. Each violation test asserts the **name** of the constraint PostgreSQL reported, so a row rejected for
+another reason does not count as a pass. Two such cases were caught during development (inputs that broke two rules) and fixed.
+
+**Evidence (2026-12-15, local, PostgreSQL 18.7 in Docker):**
+
+```
+$ uv run pytest -q                                   -> 1386 passed, 62 deselected in 25.00s   (1357 + 29 new)
+$ uv run --env-file .env pytest -m postgres -q       -> 62 passed, 1386 deselected in 17.30s   (4 from M3.1 + 58 new)
+$ uv run ruff check .                                -> All checks passed!
+$ uv run ruff format --check .                       -> 149 files already formatted
+$ uv lock --check                                    -> Resolved 33 packages   (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/db tests/unit/test_db_models.py \
+      tests/unit/test_db_schema_postgres.py tests/unit/test_db_postgres.py   -> 0 errors, 0 warnings, 0 informations
+after the run: m32_test_* schemas = 0, tables in public = 0
+```
+No M1/M2 source file, test or artifact changed. No provider call was made.
+
+**Final review (2026-12-15).** Checking each approval item found one gap: a judge result could point at the *agent* trace of its own trial. Fixed with
+`judge_results.trace_role` (checked `= 'judge'`) in the composite key to `traces(trial_id, trace_id, role)`; tests added for that, for NULL-parent roots, for
+insert-before-parent ordering with the check failing only when run, for real IDs round-tripping exactly (copied from a real run), and for unknown cost
+and tokens staying NULL. `provider_run`-only storage is documented as the current M3 policy, not a universal limit.
+
+**Decisions (2026-12-15):** missing evidence files are rejected, never synthesized, while legitimately errored trials without a trace are kept (M3.4);
+M3.3 uses Alembic autogenerate plus manual review and adds the real-PostgreSQL tests to GitHub Actions.
+
+**Limitations / open:**
+- Not enforced in SQL: multi-step span cycles, `trial_index < trials_per_case`, the run verdict itself. M3.4 relies on the Pydantic validators for these.
+- Real-database tests do not run in CI (same as M3.1).
 
 ## M3.1 — PostgreSQL infrastructure
 

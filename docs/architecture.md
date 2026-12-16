@@ -537,9 +537,9 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
 - **Foundation (M3.1, done):** `agenttrace.db` provides settings from `AGENTTRACE_DB_*` variables, one `Database` (engine + pool) per process, and one
-  short-lived session per operation that commits only when asked. Tables and migrations come next.
-- **PostgreSQL** via SQLAlchemy 2.0 + Alembic. Tables: `agent_versions, eval_runs, case_trials, spans, assertion_results,
-  judge_results`. Span payloads go in JSONB. PostgreSQL concepts are explained in §5 when introduced.
+  short-lived session per operation that commits only when asked.
+- **Schema (M3.2, done):** typed SQLAlchemy models in `agenttrace.db.models`, eight tables, described in §5.1. Migrations (Alembic) are M3.3;
+  writing evaluation evidence to the database is M3.4. PostgreSQL concepts are explained in §5 as they are introduced.
 - **FastAPI:** read-only endpoints (`/runs`, `/runs/{id}`, trial trace, `/compare`).
 - **CI:** offline lint + tests on every push (M0). A live regression workflow, using a secret API key, runs on demand (M4).
 - **Deployment:** a **read-only** public dashboard of persisted real runs. No public endpoint triggers paid LLM calls.
@@ -559,9 +559,81 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 | Packaging | uv, one distribution, two packages | pip/poetry, multiple repos | Fast, lockfile, single test run; boundary enforced by a test |
 | Model | `claude-haiku-5-5` for v1 at effort `low` (chosen 2026-12-10 from the provider's pricing and model pages: $0.10 / $0.50 per MTok, current model) | Larger models for the first live run | Cheapest current model suits a 2-tool support agent; measured smoke cost replaces estimates |
 | Version files | TOML via `tomllib` | YAML | No new dependency |
+| Relational keys | Keep `run_id`, `trace_id`, `span_id`, `config_sha256`; a surrogate key only for trials | New UUIDs everywhere | The IDs already exist in every artifact and are unique; replacing them would break the link to the JSON evidence |
+| Status columns | TEXT + CHECK built from the Python enums | Native PostgreSQL enum types | Adding a value to a native enum is awkward in migrations; a test keeps the CHECK and the enum identical |
 
 ## 5. PostgreSQL notes (filled in at M3)
 
 Planned topics, each explained as it's introduced: relational tables + JSONB vs MongoDB documents,
 foreign keys and `ON DELETE CASCADE`, `uuid` keys, `timestamptz`, GIN indexes on JSONB, transactions,
 Alembic migrations, connection pooling.
+
+### 5.1 The relational schema (M3.2)
+
+Designed from the real artifacts in `runs/live/` (5 runs, 45 trial records, read only), not from the earlier plan. Changes from the plan:
+`eval_runs` became `evaluation_runs`; `case_trials` became two tables, `run_cases` (the plan) and `trials` (what happened); `traces` was added,
+because a RAG trial has two traces (agent and judge) with different `trace_id`s. No `case_results` table: the data has no per-case result, only
+per-trial evaluations, so per-case views are `GROUP BY case_id`.
+
+```
+agent_versions (config_sha256 PK)
+  └─< evaluation_runs (run_id PK)                       ON DELETE RESTRICT: a version with runs cannot be deleted
+        └─< run_cases (run_id, case_id) PK               ON DELETE CASCADE from here down
+              └─< trials (id PK; UNIQUE run_id, case_id, trial_index)
+                    ├─< traces (trace_id PK; role 'agent' | 'judge'; UNIQUE trial_id, role)
+                    │     └─< spans (span_id PK; parent = (trace_id, parent_span_id) -> (trace_id, span_id))
+                    ├─< assertion_results ((trial_id, assertion_id) PK)
+                    └─< judge_results ((trial_id, kind) PK; (trial_id, trace_id) -> traces)
+```
+
+**Primary keys.** The application's identifiers are the keys: `config_sha256`, `run_id`, `trace_id` (UUID), `span_id` (UUID). They are globally
+unique in all real artifacts (47 traces, 236 spans checked). Trials have no ID of their own, so they get a `bigint` identity; their natural identity
+is still enforced as `UNIQUE (run_id, case_id, trial_index)`. Assertions and judge results use natural composite keys.
+
+**Why a version is identified by its hash.** The real v3 runs have two different `config_sha256` values (the judge template changed between them).
+The name `version` is a plain column and is not unique.
+
+**Integrity that the database itself enforces** (each is tested against PostgreSQL 18):
+- A trial can only name a case its run planned: `(run_id, case_id, case_position)` references `run_cases`. Including the position means the copy
+  kept on `trials` for ordering can never disagree with the plan.
+- A span's parent must be a span of the same trace (composite key). A key to `spans(span_id)` alone would allow a parent in another trace.
+- A judge result's trace must be a **judge-role** trace of the same trial: `(trial_id, trace_id, trace_role)` references `traces(trial_id, trace_id, role)`,
+  and `trace_role` is checked to be `'judge'`. It cannot point at another trial's trace or at the agent trace.
+- At most one agent trace and one judge trace per trial, and one result per judge kind per trial.
+- The span-parent and judge-trace keys are `DEFERRABLE INITIALLY DEFERRED`: checked at commit, so rows can be inserted in any order. This was
+  needed because the ORM inserted judge results before traces.
+- `source IN ('provider_run')`: scripted self-check results can never be stored (CLAUDE.md). This is the **current storage policy for M3**, not a
+  universal limit of AgentTrace; other sources (for example external agents) would need an explicit decision and a migration.
+- The trial verdict rules visible in one row: no evaluation → `errored` and at least one recorded error; `failed` → proven failure; a critical
+  violation → proven failure; `passed`/`inconclusive` → no proven failure.
+- Run counts add up to `recorded_trials`, `recorded_trials` ≤ `planned_trials`, and `status = 'completed'` exactly when all planned trials are
+  recorded. Judge: a verdict exactly when `assessed`, a reason exactly when not assessed. Spans: `incomplete` has no end time and no duration.
+- Not enforced in SQL: span cycles longer than one step (would need a trigger; the tracer cannot create them), `trial_index < trials_per_case`,
+  and the run verdict itself. The Pydantic validators check these before anything is written (M3.4).
+
+**Columns versus JSONB.** Columns hold what the dashboard filters, sorts, counts or joins on: run ID, suite, source, status, verdict, start and finish
+times, version hash and name, model, case ID, trial index, outcome, the critical and proven flags, finding, span kind, status, parent and times,
+assertion kind, outcome and critical flag, judge status and verdict, and costs. JSONB holds nested evidence that is read whole and has no
+fixed shape across tools and versions: span input, output and attributes (where token usage lives), errors, assertion expected/actual/evidence,
+judge claims, passages and call record, the trial's evidence record (backend ledger, messages, per-call cost records), the run manifest and the
+full cost summaries. No GIN indexes yet: there is no JSONB query that needs one.
+
+**Types.** Times are `TIMESTAMPTZ` (microseconds, the same precision as Python). Money is `NUMERIC` with no precision or scale, so a recorded
+decimal such as `0.00000176` is stored exactly and never rounded (a fixed scale would round, `FLOAT` would be inexact). Durations are
+`DOUBLE PRECISION` (milliseconds, not money). Statuses are `TEXT` with CHECK lists generated from the Python enums.
+
+**NULL means "unknown or not recorded", never zero.** Tokens are NULL when the provider did not report them. `trials.agent_cost_usd` is NULL when
+any call was unpriced. Run cost columns are NULL when that cost summary was not written (no judge, or an M1 run with no embedding).
+Embedding spend is only ever an upper bound, so there is no "known" embedding column. In JSONB columns, Python `None` is stored as SQL NULL
+(`none_as_null`), so "absent" is a single thing to query for.
+
+**Rules M3.3 and M3.4 must keep:**
+1. M3.3 generates the first migration with Alembic autogenerate from these models, then reviews it by hand; it must create exactly these constraints, with these names. M3.3 also adds the real-PostgreSQL schema and migration tests to GitHub Actions. The naming convention
+   in `Base.metadata` makes the names deterministic.
+2. M3.4 writes only sanitized evidence (the same redaction as the JSON files) and keeps every original ID.
+3. M3.4 writes one run's rows in one transaction, so the deferred keys are checked once, at commit.
+4. M3.4 rejects an import whose required evidence file is missing and never synthesizes trace details. A legitimately errored trial that has
+   no trace is stored as it is, if its validated record allows it.
+5. M3.4 takes the version identity from the manifest (`plan.version`, `plan.config_sha256`, model, effort). The run result file does not
+   contain it.
+6. The ORM classes are not the domain models. Evaluation never reads from them, and the JSON files remain the record of what happened.
