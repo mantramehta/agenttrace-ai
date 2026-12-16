@@ -28,10 +28,97 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.2 | Relational schema: typed SQLAlchemy ORM models (no migrations, no persistence) | done; constraints verified against PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.2 log](#m32--relational-schema-and-orm-models) |
 | M3.3 | Alembic migrations, drift guard, PostgreSQL job in CI | done; dev database migrated to `7751e3481bb0` | 2026-12-16 | [M3.3 log](#m33--alembic-migrations-and-postgresql-in-ci) |
 | M3.4 | Transactional import of saved runs into PostgreSQL | done | 2026-12-16 | [M3.4 log](#m34--importing-saved-runs-into-postgresql) |
-| M3.5+ | API, compare | not started | | |
+| M3.5 | Read-only query layer and FastAPI app | done | 2026-12-16 | [M3.5 log](#m35--read-only-api) |
+| M3.6+ | (next) | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
 | M6 | Read-only deployment + docs | not started | | |
+
+## M3.5 — Read-only API
+
+**Built:**
+- `src/agenttrace/api/`: `schemas.py`, `repository.py`, `app.py`, `__main__.py` and `__init__.py`.
+- Tests: `tests/unit/test_api_offline.py` (51) and `tests/unit/test_api_postgres.py` (34, `postgres`).
+- `persistence_fixtures.Spec` gained `config_sha256`, `version` and `started_at` (test-only, backward compatible).
+- Dependencies: `fastapi` 0.168.1 and `uvicorn` 0.57.0 (runtime); `httpx` 0.29.0 (dev only, for FastAPI's TestClient; the provider SDK uses
+  `httpx2`, not `httpx`).
+
+No schema change, no migration, no change to M1/M2 semantics. Design and routes: architecture §5.4.
+
+**Decisions:**
+- **Comparisons reuse the CLI's rules.** `agenttrace.runner.compare` is not re-implemented; the repository rebuilds a validated `RunResult` from
+  the database. Checked on real data: for all five runs it equals the original JSON result.
+- **Read-only at the database level.** Each request transaction is `READ ONLY` and never committed. It starts lazily, so a 422 never connects.
+- **Safe by default.** The server binds to loopback unless `--allow-non-loopback` is given. There is no CORS and no authentication, and
+  authentication plus a SELECT-only role are documented as required before any exposure.
+- **Money as fixed-point strings.** Found during testing: `Decimal` subtraction gave `"0E-7"`, and small stored values would print as
+  `1E-7`. A serializer now always writes fixed-point text.
+- **Bug found by the tests:** `dict(session.execute(...))` treated the Result as a mapping because it has `.keys()`. Fixed with `.all()`, and
+  the deprecated `.tuples()` was removed; the tests also pass with deprecation warnings treated as errors.
+
+**Evidence (2026-12-16, local, PostgreSQL 18.7):**
+
+```
+$ uv run pytest -q                                  -> 1485 passed, 131 deselected   (1434 + 51 new)
+$ uv run --env-file .env pytest -m postgres -q      -> 131 passed, 1485 deselected   (97 + 34 new; no skips)
+$ uv run --env-file .env alembic current / check    -> 7751e3481bb0 (head) / No new upgrade operations detected.
+  (the catalog drift test runs inside the postgres suite)
+$ uv run ruff check . / ruff format --check .       -> All checks passed! / 171 files already formatted
+$ uv lock --check                                   -> Resolved 41 packages
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/api src/agenttrace/persistence src/agenttrace/db \
+      tests/unit/test_api_offline.py tests/unit/test_api_postgres.py tests/unit/persistence_fixtures.py
+                                                    -> 0 errors, 0 warnings, 0 informations
+```
+
+**Real local smoke test (agenttrace_dev, the five imported runs).** I started the server with `python -m agenttrace.api --port 8765`; it
+listened on 127.0.0.1 only, and I stopped it afterwards. Results over HTTP:
+- `/health`: ok at `7751e3481bb0`.
+- `/runs`: 5 runs, newest first, with exact cost strings ($0.0009134 agent, $0.0003365 judge, $0.00000176 embedding upper bound) and
+  `null` judge and embedding costs for the three non-RAG runs.
+- Filters: PASS = `38028e82`, FAIL = `a2079479`, INCONCLUSIVE = the other three. `version=v1` with oldest-first sort and pagination
+  (`limit=2&offset=2`) were also correct.
+- Cases of the 21-trial v1 run: in planned order with per-case counts.
+- Trial and trace endpoints: 8 agent spans and 2 judge spans in separate traces, with parents inside their own trace.
+- Judge: the FAIL run's trial shows outcome `failed` and judge verdict `unsupported`, with judge cost $0.0003724. That trial failed on its
+  non-critical `groundedness` assertion, which is M2's existing rule; the API only reports it.
+- `/versions`: v1 (2 runs), v2, and v3 under two hashes.
+- Comparisons: v1 to v2 is `unchanged` everywhere, with no regression and +$0.0009437, matching the M1.9 record. The v3 FAIL to PASS run is
+  `observed_fix`, with no exact cost difference (an embedding upper bound) and an upper-bound difference of -$0.00017046.
+- Errors: a missing run or trial gives 404, `limit=0` or an unknown sort gives 422, and different suites give 422 `not comparable`.
+  POST, PUT, PATCH and DELETE give 405.
+- The server log shows 16 GET 200, 2 GET 404, 3 GET 422 and 4 write attempts at 405.
+- A hash of every row in all eight tables was identical before and after (`c1dd13e7…`, the same value as right after the M3.4 import), and
+  `runs/` stayed byte-identical.
+
+**PostgreSQL test coverage** (one disposable database, four synthetic runs: PASS, FAIL, INCONCLUSIVE and RAG):
+- listing, filters, sorts, and pagination completeness and stability
+- costs as strings with null versus zero, run detail order, planned cases, and missing-run 404s
+- trial detail with null versus zero, separate agent and judge traces with ordered spans and same-trace parents
+- assertion order and values, the judge never replacing a deterministic failure, an empty judge list returning 200, and missing-trial 404s
+- versions, and comparisons (labels, caveat, cost difference, 422 for incomparable runs, 404 for missing runs)
+- fixed statement counts (no N+1), and no data change from reads
+- a write refused by PostgreSQL in the request transaction
+- an empty database, and an unmigrated database reported by `/health`
+
+The real runs are not used by any test, so CI does not depend on them.
+
+**Final review (approval round).**
+- **Evaluation:** the first v3 RAG run is FAIL with 0 critical violations and the second is PASS (queried from the database and over HTTP).
+  The FAIL comes from a failed non-critical `groundedness` assertion (`groundedness:false:failed`), so a non-critical proven failure gives
+  FAIL without a critical violation, as in M1/M2. The API only reports it. Comparisons call the existing `compare_runs`. The cost difference
+  is `null` unless both totals are exact (tested and seen in the smoke test).
+- **Read-only:** every request session runs `SET TRANSACTION READ ONLY` (PostgreSQL refuses a write, tested). `/health` did not; it is now
+  read-only as well (the only code change). A test shows the table contents and the `trials` sequence are unchanged after GETs, and no
+  connection stays checked out. All write methods give 405. The `api` package imports no provider, shopdesk, importer or writer (tested), and
+  it has no route that runs anything.
+- **Evidence security:** `/openapi.json` was checked: GET paths only, 34 schemas, no password, token, key, manifest, ledger, customer
+  or configuration field, and no secret-like text anywhere (now a test). Database errors are a fixed 503. Trace inputs and outputs are
+  sensitive: documented in §5.4 as needing authentication, authorization and evidence-access controls before any public deployment.
+- **Lifecycle:** tests prove the app disposes the database it created (and only that one) at shutdown, builds nothing at import, and returns
+  the connection to the pool even when a request fails with a 500. The default bind is loopback and there is no CORS.
+
+**Limitations / open:** no authentication or rate limiting (required before exposure: authentication, authorization and evidence-access
+controls, plus a SELECT-only role); offset pagination capped at 10,000; spans returned whole; one COUNT per page; `/docs` loads its UI from a CDN.
 
 ## M3.4 — Importing saved runs into PostgreSQL
 

@@ -542,7 +542,7 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 - **Migrations (M3.3, done):** Alembic, revision `7751e3481bb0`, described in §5.2. 
 - **Import (M3.4, done):** `agenttrace.persistence` copies one saved run directory into PostgreSQL in one transaction (§5.3). The JSON files stay
   authoritative. PostgreSQL concepts are explained in §5 as they are introduced.
-- **FastAPI:** read-only endpoints (`/runs`, `/runs/{id}`, trial trace, `/compare`).
+- **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet.
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
   PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow, using a
   secret API key, runs on demand (M4).
@@ -777,3 +777,87 @@ run only in disposable databases.
 **Recovering from a database outage or loss.** A failed import leaves nothing behind, and the JSON files are untouched. Re-run the same command
 when the database is back; runs already imported report `already present`. To rebuild a lost database, run `alembic upgrade head` on an empty
 database and import each run directory again. The files are the source, and the database can always be rebuilt from them.
+
+### 5.4 Read-only API (M3.5)
+
+**Read-only by construction.**
+- The package `src/agenttrace/api/` has three layers: `schemas` (Pydantic responses), `repository` (all SQL, no FastAPI) and `app` (routes,
+  lifecycle and errors).
+- There are only GET routes; write methods answer 405, and nothing executes an agent, calls a provider or imports runs.
+- Each request has its own Session, and its transaction is made `READ ONLY` in PostgreSQL itself (`SET TRANSACTION READ ONLY` on first use,
+  never committed). Even a buggy query cannot write; a test proves PostgreSQL refuses an UPDATE.
+- The database is created in the FastAPI lifespan and disposed at shutdown. Nothing connects at import or startup.
+
+**Not production-secure on its own.** There is **no authentication**. The server binds to `127.0.0.1` by default and refuses another address
+without `--allow-non-loopback`. No CORS middleware is installed. Before exposing it beyond the local machine, it needs authentication and
+a least-privilege database role that can only SELECT. That is deployment work (M6).
+
+**Trace inputs and outputs are sensitive evidence.** Spans carry full tool arguments and results, model output text and retrieved
+passages. They were redacted before storage (known secrets and common secret patterns), but redaction is best effort and the content can
+still describe customers and orders. So `/trials/{id}/trace`, `/assertions` and `/judge` need, before any deployment beyond the local machine:
+authentication, authorization (who may see which runs) and evidence-access controls (logging of access, and a decision about what a public
+dashboard may show; M6 plans a read-only public dashboard of real runs, which needs that decision first). This milestone adds none of them.
+The generated `/docs` and `/openapi.json` contain only route and schema definitions, no data and no secrets (tested), but the `/docs` page loads
+its UI scripts from a public CDN, which is another reason to keep the API local.
+
+**Routes:**
+
+| Route | Returns |
+|---|---|
+| `GET /health` | 200 when the database answers and is at the expected Alembic revision; 503 `unavailable` or `schema_mismatch` |
+| `GET /runs` | page of run summaries (no traces): verdict, status, version identity, trial counts, critical violations, costs |
+| `GET /runs/{run_id}` | the summary plus notice, git sha and all trials (planned case order, then index) |
+| `GET /runs/{run_id}/cases` | planned cases in order, with per-case outcome counts and trials (a case with no recorded trial is listed) |
+| `GET /trials/{trial_id}` | outcome, flags, finding, execution, errors, agent cost, trace ids, assertion outcome counts, judge kinds |
+| `GET /trials/{trial_id}/trace` | `agent` and `judge` traces as separate fields (null when absent), spans in recorded order with parent ids |
+| `GET /trials/{trial_id}/assertions` | assertions in recorded order: kind, critical, outcome, explanation, expected, actual, evidence refs |
+| `GET /trials/{trial_id}/judge` | judge results (empty list when none ran), the deterministic trial outcome, and a fixed advisory note |
+| `GET /versions` | configuration identities with run counts and first/last start time |
+| `GET /comparisons?baseline=&candidate=` | the comparison CLI's result plus a cost difference; 422 when the runs cannot be compared honestly |
+
+**`/runs` parameters** (all validated; anything else is a 422 before any query):
+- Filters: `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`), `status` (`completed`/`incomplete`), `suite_id` (slug), `config_sha256` (64 hex), `version`
+  (name), and `started_from` (inclusive) / `started_to` (exclusive). The times must include a timezone; naive ones are rejected.
+- Sort: one of `-started_at` (default), `started_at`, `-finished_at`, `finished_at`, `run_id`, `-run_id`, `suite_id`. Each maps to fixed column
+  objects (no request text reaches SQL) and ends in a unique key, so pages are deterministic.
+- Pagination: `limit` 1-100 (default 20) and `offset` 0-10000. The response is `{items, total, limit, offset}`. An empty result is
+  `items: []` with the true `total`.
+
+**Errors:** 404 `{"detail": "run not found"}` / `"trial not found"` (fixed text); 422 for invalid parameters or incomparable runs; 503
+`{"detail": "database unavailable"}` for any database failure. Hosts, credentials and driver messages are never returned.
+
+**Response rules.**
+- Money is a JSON **string** in fixed-point form ("0.00000176", "0.0000001"), never a float or exponent notation.
+- `null` means unknown or not recorded, and `"0"` means a known zero: a trial that sent nothing, or zero judge requests.
+- Tokens follow the same rule.
+- Agent and judge traces are never merged. Judge responses carry the deterministic trial outcome and a note that a judge result never changes it.
+- Not exposed: the trial's raw domain evidence (conversation, backend ledger), run manifests (authorization code, environment), cost summary
+  documents and raw judge call records.
+
+**Comparisons reuse `agenttrace.runner.compare`.** The repository rebuilds each run's `RunResult` from the database; its validators recompute
+counts, outcomes and verdict. `compare_runs` then applies exactly the CLI's rules:
+- It refuses different suites, cases, trials per case or sources, incomplete runs, and a run compared with itself.
+- It reports labels (`observed_regression`, `observed_fix`, `changed`, `unchanged`), outcome and critical counts, and costs, always with the
+  caveat that a difference is not proof.
+- The cost difference is candidate minus baseline: the upper bound whenever both have cost evidence, and the exact amount only when both totals
+  are exact (an embedding upper bound makes a total inexact).
+
+For all five real runs, the rebuilt `RunResult` equals the original JSON result file.
+
+**Query cost:**
+- Every repository call runs a fixed number of statements, whatever the data size: `/runs` 2 (count and page), a trace 3 (trial, traces, all
+  spans), and a comparison at most 12.
+- Run lists never touch traces or spans.
+- Tests check the counts, and that a 6-trial run costs as many statements as a 2-trial run.
+
+**Local start:**
+```
+uv run --env-file .env python -m agenttrace.api          # http://127.0.0.1:8000/docs (OpenAPI UI)
+uv run --env-file .env python -m agenttrace.api --port 8765
+```
+
+**Limitations:**
+- No authentication or rate limiting.
+- Offset pagination, capped at 10,000; keyset pagination would be better for very large tables.
+- Spans are returned with their full input and output, the evidence this tool exists to show; a very large trace is returned whole.
+- `total` costs one COUNT per page.

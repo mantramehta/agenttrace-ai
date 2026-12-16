@@ -69,6 +69,9 @@ class Spec:
     unpriced: tuple[str, ...] = ()  # trials with an unpriced (unknown-cost) agent call
     unreported_tokens: tuple[str, ...] = ()  # trials whose judge usage omits output tokens
     notice: str = "synthetic test fixture"
+    config_sha256: str = CONFIG_SHA
+    version: str = "vx"
+    started_at: datetime = T0
     extra_plan: dict[str, Any] = field(default_factory=dict)
 
 
@@ -252,8 +255,8 @@ def build_run(root: Path, spec: Spec | None = None) -> Path:
                 "source": PROVIDER,
                 "case_id": case,
                 "trial_index": i,
-                "version": "vx",
-                "config_sha256": CONFIG_SHA,
+                "version": spec.version,
+                "config_sha256": spec.config_sha256,
                 "model": MODEL,
                 "requests_sent": len(calls),
                 "calls": [c.model_dump(mode="json") for c in calls],
@@ -304,16 +307,16 @@ def build_run(root: Path, spec: Spec | None = None) -> Path:
         case_ids=spec.cases,
         trials_per_case=spec.trials,
         trials=results,
-        started_at=T0,
-        finished_at=T0 + timedelta(seconds=30),
+        started_at=spec.started_at,
+        finished_at=spec.started_at + timedelta(seconds=30),
     )
     write_run_result(result, run_dir)
     plan: dict[str, Any] = {
         "suite_id": "synthetic-suite",
         "case_ids": list(spec.cases),
         "trials": spec.trials,
-        "version": "vx",
-        "config_sha256": CONFIG_SHA,
+        "version": spec.version,
+        "config_sha256": spec.config_sha256,
         "model": MODEL,
         "effort": "low",
         "max_output_tokens": 4096,
@@ -329,7 +332,7 @@ def build_run(root: Path, spec: Spec | None = None) -> Path:
         "run_id": spec.run_id,
         "source": PROVIDER,
         "authorization_code": "000000000000",
-        "started_at": (T0 - timedelta(milliseconds=50)).isoformat(),
+        "started_at": (spec.started_at - timedelta(milliseconds=50)).isoformat(),
         "plan": plan,
         "note": "synthetic test fixture",
     }
