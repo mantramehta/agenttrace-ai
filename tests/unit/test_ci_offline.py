@@ -29,3 +29,18 @@ def test_the_default_pytest_run_excludes_live_tests_and_none_exist_yet() -> None
 def test_run_output_is_gitignored() -> None:
     lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "runs/" in lines and ".env" in lines
+
+
+def test_ci_runs_migrations_drift_guard_and_postgres_tests() -> None:
+    """M3.3: the PostgreSQL job must keep migrating, checking for drift, and running the tests,
+    with throwaway credentials in the workflow rather than repository secrets."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    for required in (
+        "image: postgres:18",
+        "--health-cmd",
+        "uv run alembic upgrade head",
+        "uv run alembic check",
+        "uv run pytest -m postgres",
+        "AGENTTRACE_DB_PASSWORD: ci-only-throwaway-password",
+    ):
+        assert required in text, required

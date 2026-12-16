@@ -538,10 +538,12 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 ### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
 - **Foundation (M3.1, done):** `agenttrace.db` provides settings from `AGENTTRACE_DB_*` variables, one `Database` (engine + pool) per process, and one
   short-lived session per operation that commits only when asked.
-- **Schema (M3.2, done):** typed SQLAlchemy models in `agenttrace.db.models`, eight tables, described in §5.1. Migrations (Alembic) are M3.3;
-  writing evaluation evidence to the database is M3.4. PostgreSQL concepts are explained in §5 as they are introduced.
+- **Schema (M3.2, done):** typed SQLAlchemy models in `agenttrace.db.models`, eight tables, described in §5.1.
+- **Migrations (M3.3, done):** Alembic, revision `7751e3481bb0`, described in §5.2. Writing evaluation evidence to the database is M3.4. PostgreSQL concepts are explained in §5 as they are introduced.
 - **FastAPI:** read-only endpoints (`/runs`, `/runs/{id}`, trial trace, `/compare`).
-- **CI:** offline lint + tests on every push (M0). A live regression workflow, using a secret API key, runs on demand (M4).
+- **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
+  PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow, using a
+  secret API key, runs on demand (M4).
 - **Deployment:** a **read-only** public dashboard of persisted real runs. No public endpoint triggers paid LLM calls.
 
 ## 4. Decision log
@@ -637,3 +639,52 @@ Embedding spend is only ever an upper bound, so there is no "known" embedding co
 5. M3.4 takes the version identity from the manifest (`plan.version`, `plan.config_sha256`, model, effort). The run result file does not
    contain it.
 6. The ORM classes are not the domain models. Evaluation never reads from them, and the JSON files remain the record of what happened.
+
+### 5.2 Migrations (M3.3)
+
+**The schema is created only by Alembic migrations**, never by `Base.metadata.create_all` (that is used only in tests: for the rolled-back
+M3.2 checks, and as the reference the migrated schema is compared against).
+
+- **Layout.** `alembic.ini` at the repository root; the environment and revisions live in the engine package,
+  `src/agenttrace/db/migrations/` (`env.py`, `script.py.mako`, `versions/`), so they ship with it. Revision `7751e3481bb0` ("initial schema")
+  creates the eight tables; it has no parent and is the only head.
+- **Configuration.** `alembic.ini` has **no** `sqlalchemy.url`. `env.py` reads the same `AGENTTRACE_DB_*` variables as the application
+  (`DatabaseSettings`), builds the URL as an object (never rendered or logged) and uses a `NullPool` engine for the duration of the command.
+  Nothing connects on import. A caller (tests) can instead hand `env.py` an open connection. `--sql` (offline) mode needs only the dialect,
+  so it runs without any credentials.
+- **How the revision was made.** `alembic revision --autogenerate` against an empty disposable database, then reviewed line by line against
+  the models. Manual edits: (1) two long CHECK strings split across lines (same SQL); (2) autogenerate wrote the modulo check as
+  `planned_trials %% trials_per_case`. PostgreSQL rejected it (`operator does not exist: integer %% integer`), and the failed upgrade rolled back
+  entirely (transactional DDL), so it was fixed by hand to one `%`. The same doubling also affected offline `--sql` output until `env.py` set the
+  `named` paramstyle for offline mode, as Alembic's own template does.
+- **Drift guard: two checks, because one is not enough.** (1) `alembic check` compares the models with a database at head (tables, columns,
+  types, nullability, server defaults, keys, indexes) and fails on any difference. It does **not** compare CHECK constraint bodies, so it did not
+  catch the `%%` defect. (2) `test_the_migrated_schema_matches_the_orm_exactly` compares what PostgreSQL itself stored (every column, every
+  constraint definition including CHECK bodies, `ON DELETE` and `DEFERRABLE`, every index) for the migrated schema against a `create_all` of the
+  models. Both run in CI. A test proves each one fires on a deliberate model change. Nothing generates or applies a migration automatically.
+- **Changing the schema** (any later milestone): edit the models, then run
+  `uv run --env-file .env alembic revision --autogenerate -m "<what changed>"` against an up-to-date database. Review the file by hand (CHECK
+  changes are not detected and must be written by hand), and run `uv run --env-file .env pytest -m postgres`. Commit the model and the revision
+  together.
+- **Upgrade and downgrade.** Each revision runs in one transaction, and PostgreSQL DDL is transactional, so a failed upgrade leaves the database
+  exactly as before. `upgrade head` on a database already at head does nothing. `downgrade base` drops every table, index, constraint and
+  the `trials.id` sequence; only Alembic's empty `alembic_version` table remains. **A downgrade destroys the data in the dropped tables.** It
+  is for development and tests, never for a database that holds real runs.
+- **Local commands** (from the repository root, PostgreSQL running via `docker compose up -d --wait`):
+
+  ```
+  uv run --env-file .env alembic upgrade head      # create or upgrade the schema
+  uv run --env-file .env alembic current           # which revision the database is at
+  uv run --env-file .env alembic check             # drift guard (fails if models and migrations differ)
+  uv run alembic upgrade head --sql > schema.sql   # review the SQL without connecting (no credentials needed)
+  ```
+
+  For a clean database from migrations, create an empty database and point `AGENTTRACE_DB_NAME` at it, then run `upgrade head`. Or reset the
+  local Docker volume with `docker compose down -v` and `docker compose up -d --wait` (this deletes all local data).
+- **Tests.** `test_db_migrations.py` (marker `postgres`) gives every test its own disposable database, `agenttrace_tmp_<random>`, created and
+  dropped `WITH (FORCE)` on the configured server. The configured database itself is never migrated. These tests **commit**, which is the only way
+  to show that the deferred judge-trace key accepts a valid reference and rejects an invalid one at COMMIT. The connecting role needs
+  `CREATEDB`; the Docker and CI users are superusers. `test_db_migrations_offline.py` checks the revision chain, the absence of a URL in
+  `alembic.ini`, and the offline SQL, without a database.
+- **Not yet:** no data migrations exist (there is no data). A migration that changes stored data will need its own reviewed upgrade and downgrade
+  path. Running migrations against a deployed database is M6.

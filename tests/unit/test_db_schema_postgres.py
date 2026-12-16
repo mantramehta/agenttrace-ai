@@ -638,15 +638,21 @@ def test_a_judge_error_without_a_verdict_is_accepted(
 
 
 def test_the_temporary_schema_never_outlives_its_test(database: Database) -> None:
+    """No `m32_test_*` schema remains, and `public` was not partially written: it holds either
+    none of the application tables (an unmigrated database) or all eight (a migrated one, e.g.
+    the local development database after `alembic upgrade head`; M3.3)."""
     with database.engine.connect() as conn:
         leftovers = conn.execute(
             text("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'm32_test_%'")
         ).all()
-        public_tables = conn.execute(
-            text(
-                "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'"
-                " AND table_name = ANY(:names)"
-            ),
-            {"names": list(m.Base.metadata.tables)},
-        ).scalar_one()
-    assert leftovers == [] and public_tables == 0
+        public_tables = set(
+            conn.execute(
+                text(
+                    "SELECT table_name FROM information_schema.tables"
+                    " WHERE table_schema = 'public' AND table_name = ANY(:names)"
+                ),
+                {"names": list(m.Base.metadata.tables)},
+            ).scalars()
+        )
+    assert leftovers == []
+    assert public_tables in (set(), set(m.Base.metadata.tables))

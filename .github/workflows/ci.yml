@@ -1,6 +1,7 @@
 name: CI
 
-# Offline checks only: no secrets, no paid LLM calls.
+# No secrets and no paid LLM calls in any job. `checks` is fully offline; `postgres` adds a
+# disposable PostgreSQL service container for the database tests.
 on:
   push:
   pull_request:
@@ -28,3 +29,52 @@ jobs:
 
       - name: Unit tests (live tests excluded by default)
         run: uv run pytest -v
+
+  # Real PostgreSQL schema, migration and integration tests (M3.3). Offline otherwise: no secrets
+  # and no provider calls. The service is reachable only from this job's runner (GitHub-hosted
+  # runners accept no inbound connections) and is destroyed with the job.
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          # Disposable, CI-only credentials for a throwaway database; not a GitHub secret
+          # because they protect nothing.
+          POSTGRES_DB: agenttrace_ci
+          POSTGRES_USER: agenttrace_ci
+          POSTGRES_PASSWORD: ci-only-throwaway-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agenttrace_ci -d agenttrace_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    # The same AGENTTRACE_DB_* contract as local development (.env.example).
+    env:
+      AGENTTRACE_DB_HOST: 127.0.0.1
+      AGENTTRACE_DB_PORT: "5432"
+      AGENTTRACE_DB_NAME: agenttrace_ci
+      AGENTTRACE_DB_USER: agenttrace_ci
+      AGENTTRACE_DB_PASSWORD: ci-only-throwaway-password
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies (fails if uv.lock is out of date)
+        run: uv sync --locked
+
+      - name: Connectivity check (SELECT 1)
+        run: uv run python -m agenttrace.db.check
+
+      - name: Apply migrations to an empty database
+        run: uv run alembic upgrade head
+
+      - name: Migration drift guard (models changed without a migration fails here)
+        run: uv run alembic check
+
+      - name: PostgreSQL tests (schema, migrations, integration)
+        run: uv run pytest -m postgres -v
