@@ -27,10 +27,118 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.1 | PostgreSQL infrastructure: dependencies, settings, engine/sessions, connectivity check | done and verified against a real PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.1 log](#m31--postgresql-infrastructure) |
 | M3.2 | Relational schema: typed SQLAlchemy ORM models (no migrations, no persistence) | done; constraints verified against PostgreSQL 18.7 (not committed) | 2026-12-15 | [M3.2 log](#m32--relational-schema-and-orm-models) |
 | M3.3 | Alembic migrations, drift guard, PostgreSQL job in CI | done; dev database migrated to `7751e3481bb0` | 2026-12-16 | [M3.3 log](#m33--alembic-migrations-and-postgresql-in-ci) |
-| M3.4+ | Persistence, API, compare | not started | | |
+| M3.4 | Transactional import of saved runs into PostgreSQL | done | 2026-12-16 | [M3.4 log](#m34--importing-saved-runs-into-postgresql) |
+| M3.5+ | API, compare | not started | | |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
 | M6 | Read-only deployment + docs | not started | | |
+
+## M3.4 — Importing saved runs into PostgreSQL
+
+**Built:**
+- `src/agenttrace/persistence/`: `artifacts.py`, `validate.py`, `mapping.py`, `store.py`, `cli.py`, `errors.py` and `__init__.py`.
+- Tests: `tests/unit/persistence_fixtures.py` (synthetic run directories), `test_persistence_offline.py` (42) and
+  `test_persistence_postgres.py` (20, `postgres`).
+- A comment-only clarification in `db/models.py`: `judge_results.cost_usd` is 0 when no request was made and NULL only when the cost is unknown.
+
+No schema change, no migration, no dependency. Design: architecture §5.3.
+
+**Inspected first (read only):** the writers (`shopdesk/evaluation/live.py`, `live_cli.py`, `agenttrace/runner/storage.py`), the models, and
+all five saved runs. Findings:
+- A trial refused at setup has **no** trial file.
+- A failed persist leaves only `<key>.fallback.json`; an interrupt leaves `<key>.interrupted.json`.
+- The record's errors can be a prefix of the result's.
+- `embedding_cost.json` holds a non-trial `index-build` record.
+- The two v1 runs share a config hash, and their plans differ only in run-specific keys (`case_ids`, `git_sha`, `max_requests`, `trials`,
+  `worst_case_without_cap_usd`). So the version snapshot uses an allowlist of identity keys.
+- All 45 trial records agree exactly with their run result (evaluation, errors, trace summary) and with the cost summaries.
+
+**The five historical runs all import faithfully.** I imported them into a disposable, migrated database, then imported them again:
+
+| Run | Version | Trials | Traces | Spans | Assertions | Judge | 1st import | 2nd import |
+|---|---|---|---|---|---|---|---|---|
+| `run-20261211t033927z-c38fd461` | v1 | 1 | 1 | 6 | 10 | 0 | imported | already present |
+| `run-20261211t045133z-61883e0c` | v1 | 21 | 21 | 102 | 162 | 0 | imported | already present |
+| `run-20261211t045524z-34fb9224` | v2 | 21 | 21 | 108 | 162 | 0 | imported | already present |
+| `run-20261214t115015z-a2079479` | v3 | 1 | 2 | 10 | 15 | 1 (unsupported) | imported | already present |
+| `run-20261214t120914z-38028e82` | v3 | 1 | 2 | 10 | 15 | 1 (supported) | imported | already present |
+
+- **Totals:** 4 agent versions (v1 shared by two runs, v3 under two hashes), 5 runs, 17 planned cases, 45 trials, 47 traces, 236 spans,
+  364 assertions and 2 judge results.
+- **IDs:** real IDs were kept (trace `e581864c-…`, span `7a80ec96-…`).
+- **Costs:** they equal the files ($0.0009134 agent, $0.0003365 judge, $0.00000176 embedding upper bound). The judge and embedding cost columns
+  are NULL for the non-RAG runs.
+- **Source files:** the SHA-256 of all 64 files was identical before and after.
+- **Cleanup:** the disposable database was dropped, and `agenttrace_dev` still holds 0 runs.
+
+**Evidence (2026-12-16, local, PostgreSQL 18.7):**
+
+```
+$ uv run pytest -q                                  -> 1434 passed, 97 deselected   (1392 + 42 new)
+$ uv run --env-file .env pytest -m postgres -q      -> 97 passed, 1434 deselected   (77 + 20 new; no skips: the real-run test ran)
+$ uv run --env-file .env alembic current / check    -> 7751e3481bb0 (head) / No new upgrade operations detected.
+  (the catalog drift test is part of the postgres run above)
+$ uv run ruff check . / ruff format --check .       -> All checks passed! / 164 files already formatted
+$ uv lock --check                                   -> Resolved 33 packages (no dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/persistence src/agenttrace/db \
+      tests/unit/persistence_fixtures.py tests/unit/test_persistence_offline.py tests/unit/test_persistence_postgres.py
+                                                    -> 0 errors, 0 warnings, 0 informations
+$ for each of the 5 runs: python -m agenttrace.persistence.cli <dir>   -> imported (exit 0); again -> already present (exit 0)
+```
+
+What the PostgreSQL tests show, each in its own disposable database:
+- **Imports:** a complete run and a RAG run with failed, setup-errored, unjudged and unpriced trials both import, with exact values.
+- **Costs and NULLs:** a known zero stays 0 and an unknown cost stays NULL; JSON `null` becomes SQL NULL.
+- **Idempotency:** a re-import is a no-op with `persisted_at` unchanged. Sorted-key, reformatted files are still identical.
+- **Conflicts:**
+  - Different content under the same run id is rejected, and the stored copy is unchanged.
+  - A changed optional value is a conflict, and so is a version hash with a different snapshot.
+  - Two runs of one version share one row.
+- **Concurrency:** two concurrent identical imports give one `imported` and one `already present`. Two concurrent conflicting imports keep
+  exactly one. Both imports are proven to be waiting on the lock at the same time (`pg_locks`).
+- **Rollback:**
+  - A CHECK failure in the middle (spans) leaves nothing, and the retry succeeds.
+  - A bad judge-trace reference fails at COMMIT and leaves nothing.
+- **Outage:** an unreachable database gives `ImportDatabaseError`; the later import succeeds and the files are unchanged.
+- **Schema check:** an unmigrated database is refused.
+- **CLI:** exit codes 0 (imported), 0 (already present) and 1 (conflict), with the password never printed.
+- **Real runs:** all five import, then re-import as no-ops, unchanged.
+
+The offline tests cover:
+- missing manifest, result, cost or RAG cost files; a missing trial record; a partial record; unexpected files
+- invalid JSON and NaN, and a hand-edited verdict
+- eleven kinds of contradictory record, a span parent in another trace, reused span ids, a span cycle
+- a judge trace without a result, and a judge request without cost records
+- a truncated trace (rejected) versus truncated domain evidence (kept, flagged)
+- scripted-run refusal, and manifest/result disagreement
+- the CLI `--validate-only`, rejection and missing-configuration paths
+- messages never echoing values, and no shopdesk or provider imports
+
+**Final review round (approval checks A to E).** The behavior already held; four tests were added to prove it, with no production-code change:
+- **A, shared versions:** two runs with one hash and identical settings share one row, and the stored row is byte-identical afterwards. A run with
+  the same hash and different settings is rejected as a conflict. The dump of every table is identical after the rejection.
+- **B, rollback:** a run sharing a stored version, failing at COMMIT on a bad judge-trace reference, leaves every table (runs, versions and all)
+  exactly as before. A newly inserted version also rolls back (the earlier test shows 0 rows in all eight tables).
+- **C, identity:** the run row, the other rows and the referenced version snapshot are all compared. Re-importing a run id whose version
+  snapshot now differs is a conflict. `persisted_at` and trial ids are excluded.
+- **D, CLI:** an unreachable database exits 2 with no host, user, password or driver text, and the source files are unchanged.
+- **E, CI:** the real-runs test skips only when `runs/live` has no runs (it is gitignored, so CI skips it). Every synthetic test runs in the
+  CI `postgres` job.
+- **Historical runs:** all five still pass `--validate-only`. `agenttrace_dev` was not touched: 0 runs, 0 versions.
+
+**Synthetic fixtures.** They are test data only and are never presented as real evaluation evidence.
+- Built from the real models and written with the real writers.
+- They carry `provider_run` only because the importer accepts nothing else.
+- They live only in pytest's `tmp_path` and are imported only into disposable databases.
+- Every free-text field is labeled "synthetic", and no LLM or scripted client produced them.
+
+**Limitations / open:**
+- The importer depends on the artifact contract (architecture §5.3), which the live CLI produces. Any other producer must write the same layout.
+- The idempotency comparison reads the stored run back in full. That's fine at this size (the largest run has 21 trials). A stored digest column
+  would make it constant time, but that is a schema change and not needed now.
+- A trial whose evaluation the runner dropped (`case_id_mismatch` / `source_mismatch`) is rejected as unsupported. No saved run has one.
+- The real-run import test is local only: `runs/` is gitignored, so CI has none.
+- No saved run has been imported into `agenttrace_dev`. That is an explicit operator step (no bulk import exists).
 
 ## M3.3 — Alembic migrations and PostgreSQL in CI
 

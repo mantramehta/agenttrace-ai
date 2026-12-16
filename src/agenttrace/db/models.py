@@ -498,7 +498,8 @@ class JudgeResultRow(Base):
     # As reported by the provider; NULL when not reported (never 0).
     input_tokens: Mapped[int | None] = mapped_column(Integer)
     output_tokens: Mapped[int | None] = mapped_column(Integer)
-    cost_usd: Mapped[Decimal | None] = mapped_column(Money)  # NULL: unknown or no call
+    # NULL: unknown (an unpriced call). 0: known zero (no request was made, per the cost records).
+    cost_usd: Mapped[Decimal | None] = mapped_column(Money)
     answer_sha256: Mapped[str | None] = mapped_column(Text)
     problems: Mapped[list[Any]] = mapped_column(JsonB)
     passages: Mapped[list[Any]] = mapped_column(JsonB)  # exactly what the judge was given

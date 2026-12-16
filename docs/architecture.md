@@ -539,7 +539,9 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 - **Foundation (M3.1, done):** `agenttrace.db` provides settings from `AGENTTRACE_DB_*` variables, one `Database` (engine + pool) per process, and one
   short-lived session per operation that commits only when asked.
 - **Schema (M3.2, done):** typed SQLAlchemy models in `agenttrace.db.models`, eight tables, described in §5.1.
-- **Migrations (M3.3, done):** Alembic, revision `7751e3481bb0`, described in §5.2. Writing evaluation evidence to the database is M3.4. PostgreSQL concepts are explained in §5 as they are introduced.
+- **Migrations (M3.3, done):** Alembic, revision `7751e3481bb0`, described in §5.2. 
+- **Import (M3.4, done):** `agenttrace.persistence` copies one saved run directory into PostgreSQL in one transaction (§5.3). The JSON files stay
+  authoritative. PostgreSQL concepts are explained in §5 as they are introduced.
 - **FastAPI:** read-only endpoints (`/runs`, `/runs/{id}`, trial trace, `/compare`).
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
   PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow, using a
@@ -688,3 +690,90 @@ M3.2 checks, and as the reference the migrated schema is compared against).
   `alembic.ini`, and the offline SQL, without a database.
 - **Not yet:** no data migrations exist (there is no data). A migration that changes stored data will need its own reviewed upgrade and downgrade
   path. Running migrations against a deployed database is M6.
+
+### 5.3 Importing saved runs (M3.4)
+
+**The JSON run directory is the record; PostgreSQL is a queryable copy.** The importer only reads the files. It never writes, moves or
+rewrites them, and it never runs an agent, a judge, an embedding or any provider call.
+
+**Artifact contract** (written by the live run CLI and `agenttrace.runner.storage`; verified against all five saved runs):
+
+| File | Required | Content |
+|---|---|---|
+| `manifest.json` | always | run id, source, start time, `plan` (version, config hash, model, effort, limits, caps, git sha), `rag_plan` for RAG runs |
+| `<source>-<suite>-<run_id>.json` | always | the `RunResult`: planned cases, trials, outcomes, verdict; per trial a `TraceSummary` (counts only) |
+| `cost.json` | always | agent `CostSummary`, one record per LLM request, keyed `<case>--t<i>` |
+| `judge_cost.json`, `embedding_cost.json` | RAG runs only (rejected elsewhere) | judge `CostSummary` (keys `<case>--t<i>--judge`); `EmbeddingCostSummary` (upper bounds only, including the `index-build` record) |
+| `trials/<case>--t<i>.json` | every trial with an evaluation or a trace | full record: evaluation, errors, per-call costs, domain evidence, ledger, agent `trace`; RAG: `groundedness`, `judge_trace`, `judge_calls`, `embedding_calls` |
+| `trials/*.fallback.json`, `*.interrupted.json` | never | the full record could not be written: the run is rejected |
+
+A trial refused before it started (for example `budget_exhausted`) has no record, no trace and no evaluation. It is imported as an errored
+trial with its errors and a known agent cost of zero. Any other trial without its full record is rejected. The trace summary is never turned
+into a trace.
+
+**Layers** (`src/agenttrace/persistence/`): `artifacts` (read the directory; unknown JSON files are rejected, not ignored), `validate` (the
+existing Pydantic models plus cross-file checks), `mapping` (pure: rows for the eight tables), `store` (one transaction), and `cli`.
+
+**Validation before any write.**
+- `RunResult` recomputes counts, outcomes, status and verdict.
+- The manifest and the result agree on run id, source, suite, planned cases, trials per case and start time.
+- Every record carries the run's version, config hash and model.
+- Each record's evaluation equals the result's, and its errors are a prefix of the result's (the runner may append later checks).
+- `summarize_trace(record.trace)` must equal the result's summary.
+- Span ids are unique across the run, each span is in its own trace, each parent is in the same trace, and there are no cycles.
+- Agent and judge traces are separate traces.
+- A judge request is recorded exactly when the judge result says one was made.
+- Per-trial cost records equal the run summary's.
+- No truncation marker appears in anything stored in its own column or table. Truncation elsewhere in a record is kept and flagged in
+  `evidence_truncated`.
+- Only `provider_run` evidence is accepted (the current storage policy).
+
+**Mapping.** Ids are copied. Nothing is invented: no ID, token count, cost, timestamp, span or finding. Trial outcomes, critical flags and
+assertion outcomes come from the run result unchanged. The judge result is stored beside them and changes nothing.
+- `trials.agent_cost_usd` is the exact sum of the trial's priced calls. It is NULL if any call is unpriced, and a known zero when no request
+  was sent.
+- `judge_results.cost_usd` works the same way, and tokens are NULL when the provider did not report them.
+- Run cost columns copy the summaries: known and upper bound for agent and judge, and the upper bound only for embeddings.
+- JSONB keeps the sanitized JSON. `trials.evidence` is the record without the parts stored elsewhere: trace, judge trace, judge result,
+  evaluation and the truncation flag.
+- The version snapshot keeps identity settings only: model, effort, limits, and the RAG and judge settings. Caps, prices, git sha and dates
+  stay in the run's `manifest`.
+
+**One transaction per run** (`store.import_rows`):
+1. Check the Alembic revision.
+2. Take `pg_advisory_xact_lock` on the run id.
+3. If the run id exists, compare and return without writing anything.
+4. Insert the agent version with `ON CONFLICT DO NOTHING`, then compare its snapshot.
+5. Insert the run's rows.
+6. COMMIT, where the deferred span-parent and judge-trace keys are checked.
+
+Any error rolls the whole run back. A constraint violation is reported as a rejection, naming the constraint. Any other database error is an
+infrastructure failure, which is never an evaluation outcome.
+
+**Idempotency without a fingerprint column.** When the run id exists, every stored row of that run is read back and compared with the rows this
+import would write: all columns and all JSONB values, keyed by natural identity. `persisted_at` and the surrogate trial id are excluded.
+- Identical: the import is a no-op (`already present`).
+- Different: `ImportConflict`, naming only the differing tables. Nothing is deleted or overwritten.
+- JSONB compares by value, so key order and formatting in the files do not matter (tested).
+- Timestamps come from the evidence, so they re-import identically.
+- Optional supporting files are part of the rows, so adding or changing one after an import is a conflict.
+
+The advisory lock makes check-then-insert atomic across processes. This is tested with two imports provably blocked at the same time. The
+`run_id` primary key is the last line of defense. No schema change was needed.
+
+**Commands:**
+```
+uv run python -m agenttrace.persistence.cli runs/live/<run_id> --validate-only   # no database needed
+uv run --env-file .env python -m agenttrace.persistence.cli runs/live/<run_id>   # import one run
+```
+Exit codes:
+- 0: imported, or already present and identical.
+- 1: rejected, or a conflict; nothing imported.
+- 2: configuration, database or schema-revision failure; nothing imported.
+
+There is no bulk import. Each run is imported explicitly. The synthetic test fixtures are never real evidence, and the tests that import them
+run only in disposable databases.
+
+**Recovering from a database outage or loss.** A failed import leaves nothing behind, and the JSON files are untouched. Re-run the same command
+when the database is back; runs already imported report `already present`. To rebuild a lost database, run `alembic upgrade head` on an empty
+database and import each run directory again. The files are the source, and the database can always be rebuilt from them.
