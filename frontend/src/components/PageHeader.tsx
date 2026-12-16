@@ -44,22 +44,3 @@ export function PageHeader({
     </div>
   );
 }
-
-/** A "what this screen will do" list for the placeholder pages. */
-export function Planned({ items }: { items: string[] }) {
-  return (
-    <section aria-labelledby="planned-heading" className="border border-dashed border-line-strong p-4">
-      <h2 id="planned-heading" className="label mb-3">
-        Planned for this screen
-      </h2>
-      <ul className="space-y-2">
-        {items.map((item) => (
-          <li key={item} className="flex gap-3">
-            <span aria-hidden="true" className="mt-2 size-2 shrink-0 border border-line-strong" />
-            <span>{item}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}

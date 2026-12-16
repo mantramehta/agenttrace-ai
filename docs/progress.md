@@ -32,8 +32,8 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.6 | Final backend hardening and handoff (runbook, timeout, tests) | done. **M3 is functionally complete for local development; it is not production-ready (no authentication).** | 2026-12-16 | [M3.6 log](#m36--final-backend-hardening-and-handoff) |
 | M4.1 | Dashboard foundation (React, TypeScript, Vite, Tailwind, CI job) | done, committed (`a2382a0`), CI green | 2026-12-16 | [M4.1 log](#m41--frontend-foundation) |
 | M4.2 | Runs list, run details, trial evidence | done, committed (`707b30e`), CI green | 2026-12-16 | [M4.2 log](#m42--runs-run-details-and-trial-evidence) |
-| M4.3 | Trace and span inspector, advisory judge panel | done after a privacy review (see the M4.3 log) | 2026-12-16 | [M4.3 log](#m43--trace-inspector-and-advisory-judge-panel) |
-| M4.4 | Version comparisons | not started | | |
+| M4.3 | Trace and span inspector, advisory judge panel | done after a privacy review, committed (`c579aa5`), CI green | 2026-12-16 | [M4.3 log](#m43--trace-inspector-and-advisory-judge-panel) |
+| M4.4 | Run comparisons and regression analysis | done, committed, CI green. **M4 is functionally complete for local use, pending the final dashboard review.** | 2026-12-16 | [M4.4 log](#m44--comparisons-and-regression-analysis) |
 | M5 | CI agent-regression gate | not started | | |
 | M6 | Security, deployment and demo readiness | not started | | |
 
@@ -41,6 +41,37 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M4.4 — Comparisons and regression analysis
+
+**Scope:** the comparison page (baseline and candidate selection, the comparison engine's result, costs, caveat, trial links) and a link to it from run details; tests and
+documentation. **Not built:** the CI regression gate (M5). No backend code, API, comparison rule, schema, migration or dependency changed; no stored run or database row changed; no
+Anthropic or Voyage call was made. **Status: approved and committed. With M4.1 to M4.4 done, M4 (the dashboard) is functionally complete for local use, pending the owner's final dashboard review.**
+
+**Inspected first.** `runner/compare.py` (rules, labels from proven-failure counts, case order from the baseline, assertions sorted by id, vacuous passes, coverage notes, caveat),
+the API's `GET /comparisons` (404 per side, 422 `not comparable: <fixed reason>`, 422 validation list for malformed ids, `cost_difference`), and all 25 ordered pairs of the five
+stored runs: 4 comparable (v1 ↔ v2 refunds, 7 cases all unchanged, exact difference `0.0009437`; first v3 → later v3 RAG, 1 case observed fix with `groundedness` failed → passed,
+exact difference unknown because embeddings are an upper bound; and their reverses), 16 refused ("the runs used different suites or cases", including the v1 smoke run against v1 and v2),
+5 same-run.
+
+**Key design decisions.**
+- *The engine is the only authority.* The page never decides comparability or labels; it shows the API's refusal with the engine's reason, and displays labels, counts and order as sent.
+- *Selection in the URL*, pushed to history (Back/Forward step through pairs), validated, never a same-run request; the run list is the API's bounded pagination with the total shown, suite narrowing is an optional convenience, and a run id can be typed.
+- *Money by text only*: totals and differences are the API's decimal strings. Discovered while inspecting: the API's `cost_difference.upper_bound_usd` is a difference of the two upper bounds, which is not a bound on the actual difference when the baseline is partial. The page labels it exactly so and shows it only when the exact difference is unknown. The backend was not changed.
+- *Vacuous passes are always visible*: per assertion ("no checkable statement") and in the case header even for unchanged cases, as the CLI prints them.
+- *Trial links are each run's own* (from `GET /runs/{id}/cases`); trials are never paired across runs.
+
+**Evidence.**
+- Frontend (PowerShell): `npm run check` → typecheck clean, ESLint clean, **17 files, 334 tests passed** (42 new: 30 page tests, 12 unit tests; 2 existing App tests updated for the real page), `API contract up to date`; `npm run build` → JS 373.58 kB (110.68 kB gzip), CSS 33.26 kB; `npm audit` → 0 vulnerabilities; no source maps, no new external URLs.
+- Tests are shown to bite: 9 deliberate bugs planted one at a time each made tests fail (cases re-sorted, 422 refusal treated as an error, difference converted through a float, same-run guard removed, upper bound shown as spending, vacuous passes hidden, same run selectable as both sides, history replaced instead of pushed, malformed comparison accepted). Every file was restored.
+- Python (unchanged): `uv run pytest -q` → **1495 passed, 136 deselected**; `uv run --env-file .env pytest -m postgres -q` → **136 passed**; `ruff check` clean; `ruff format --check` 175 files formatted.
+- Real browser, real data (headless Chrome, 1440 px): **217 of 217 checks** over all 25 ordered pairs. For the 4 comparable pairs: summary and regression flag, caveat verbatim, coverage notes, case order and labels, open/closed state, proven failures and critical per case, every assertion row's counts (including vacuous) against an independent formatting of the API response, each side's trial links against that run's case list, verdicts, critical violations, side costs, and the exact or unknown difference with the bounds difference labelled; every case label and the regression line also equal the **comparison CLI's** output on the saved `runs/` files (`agenttrace.runner.compare_cli`, offline). For the 16 refused pairs the engine's reason is shown, no result is shown, and the CLI refuses with the same reason. Same-run pairs never reach the API. Also: run details → comparison link, choosing by click, swap, Back and Forward, unknown and invalid ids; no console error, warning or exception.
+- Layout: no horizontal page overflow at 390, 1024, 1440 and 1920 px in dark and light.
+- Side effects: database row hash identical to the pre-M4 snapshot (`c1dd13e7…05a5bf`); all 64 `runs/` files identical; alembic `7751e3481bb0 (head)`; no change under `src/`, migrations, `pyproject.toml`, `uv.lock`, `package.json` or `package-lock.json`.
+
+**Issues discovered and fixed during the work.** The cost-difference semantics above (labelled, not changed). Unchanged cases hid vacuous passes (now in the case header). "1 cases" grammar. On phones the run list's choose buttons were off-screen inside a wide table and the comparison tables hid the candidate column; the list became a responsive list and the tables fit narrow screens. A first browser run reported 16 failures that were Windows line endings in the captured CLI output, not app errors.
+
+**Limitations.** Only four comparable ordered pairs exist in the stored data, so incompatible-assertion, incomplete-run, critical-violation and errored-trial comparisons are covered by synthetic tests only. There is no suite list endpoint, so the run list narrows by the chosen run's suite rather than offering a suite menu. The comparison counts are observed counts from few trials; the page says so and draws no statistical conclusion.
 
 ## M4.3 — Trace inspector and advisory judge panel
 

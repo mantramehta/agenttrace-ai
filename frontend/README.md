@@ -1,4 +1,4 @@
-# AgentTrace frontend (M4.3: runs, trial evidence, trace inspector, advisory judge)
+# AgentTrace frontend (M4: runs, trial evidence, trace inspector, advisory judge, comparisons)
 
 React + TypeScript + Vite + Tailwind CSS. It reads the **read-only** AgentTrace API and nothing else.
 
@@ -69,10 +69,10 @@ deprecated).
 | `/runs` | **Runs:** filterable, sortable, paginated table of stored evaluation runs |
 | `/runs/:runId` | **Run details:** verdict, cost, identity, trials needing attention, every case and trial (invalid ids make no request) |
 | `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order, the **advisory judge** panel and the **trace inspector** |
-| `/comparisons?baseline=&candidate=` | Comparisons: placeholder (M4.4) |
+| `/comparisons?baseline=&candidate=` | **Comparisons:** choose a baseline and a candidate run, then the comparison engine's result |
 | anything else | not-found page |
 
-Not built yet: version comparison (M4.4).
+Run details links to the comparison page with the run as baseline or as candidate.
 
 ### Runs page and its URL
 
@@ -127,6 +127,27 @@ page change) is aborted and its late response is discarded, so an old answer can
   with their citations, the passages given to the judge (references and content hashes; the passage text is not stored with the result), problems found in the judge's output,
   template version and SHA-256, model, response id, tokens, and the cost as the API's exact decimal string (`not recorded` when null, `$0` for a known zero).
 - **Claim text and the judge's explanations are hidden** until "Show claim text": the claims are quoted from the agent's answer.
+
+### Comparisons (M4.4)
+
+- **Selection lives in the address** (`?baseline=<run id>&candidate=<run id>`, baseline first). Each choice, swap or clear is a new history entry, so Back and
+  Forward step through the pairs. Invalid ids are ignored and named, never sent. A run is never compared with itself: the run list disables it, and a same-run
+  address shows a notice without calling the API.
+- **Choosing runs:** the stored runs, one page at a time from `GET /runs` ("Showing 1–20 of N", never presented as the whole list). Once a run is chosen the list
+  starts at that run's suite, a convenience you can turn off; a run id can also be typed for a run many pages away. Each chosen side shows its verdict, suite,
+  version, start time and trial counts.
+- **The API decides.** `GET /comparisons` alone decides whether a pair can be compared and what the result is. Its refusal (HTTP 422 `not comparable: …`) is shown
+  with the engine's own reason and no result. No comparison rule is reimplemented in the browser, and a malformed comparison is refused as a whole.
+- **Result:** the caveat first ("Observed differences are not statistical proof of improvements or regressions." and "A judge result is advisory, not an override of
+  deterministic safety checks.", plus the engine's caveat verbatim); a summary of regression observed and case labels with links to each observed regression; the
+  groundedness judge's coverage notes when sent; baseline and candidate side by side (verdict, outcome counts, critical violations, cost), rows that differ marked;
+  then every case in the engine's order with its label (`observed regression`, `observed fix`, `changed`, `unchanged`), proven failures and critical violations
+  baseline → candidate, vacuous passes, outcome counts, each run's own trial links (from `GET /runs/{id}/cases`, never paired across runs), and every assertion's
+  counts in the engine's order (by assertion id), differing rows marked and vacuous passes ("no checkable statement") counted apart.
+- **Costs:** each total as the engine computed it: exact `$x`, or "at least $known, at most $upper" with the reason (unpriced requests, or an embeddings upper bound
+  that is not measured spending), or "no cost record". The difference is the API's `cost_difference`, formatted by text only (no floating point): exact when both totals
+  are exact, otherwise "unknown". The API's `upper_bound_usd` difference is the candidate's upper bound minus the baseline's; it is shown, when the exact difference is
+  unknown, labelled "Difference of the upper bounds" and explicitly not spending and not a bound on the actual difference.
 
 ## Design system
 

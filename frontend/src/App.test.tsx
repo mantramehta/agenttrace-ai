@@ -133,7 +133,7 @@ describe("routes", () => {
     expect(screen.queryByText("Cannot reach the AgentTrace API.")).toBeNull();
   });
 
-  it("comparisons: shows valid baseline/candidate ids from the address and ignores invalid ones", async () => {
+  it("comparisons: takes valid baseline/candidate ids from the address and names invalid ones", async () => {
     fakeApi({ "/health": json(HEALTH_OK) });
     renderApp(`/comparisons?baseline=${A}&candidate=${B}`);
     expect(await screen.findByText(A)).toBeTruthy();
@@ -141,8 +141,9 @@ describe("routes", () => {
     cleanup();
     fakeApi({ "/health": json(HEALTH_OK) });
     renderApp(`/comparisons?baseline=${A}&candidate=%3Cimg%20src=x%3E`);
-    await heading("Comparisons");
-    expect(screen.queryByText(A)).toBeNull();
+    expect(await screen.findByText(/The candidate in the address was not a valid run id and was ignored/)).toBeTruthy();
+    expect(document.querySelector("main img")).toBeNull();
+    expect(within(screen.getByRole("main")).queryByText(/img/)).toBeNull(); // the invalid value is never echoed into the page
   });
 
   it("unknown addresses show a not-found page", async () => {
@@ -155,8 +156,8 @@ describe("routes", () => {
 describe("execution telemetry strip", () => {
   it("says none yet until a data request has been made (the health poll is not shown)", async () => {
     fakeApi({ "/health": json(HEALTH_OK) });
-    renderApp("/comparisons");
-    await heading("Comparisons");
+    renderApp("/no/such/page"); // a page that requests no data
+    await heading("Page not found");
     await waitFor(() => expect(screen.getAllByRole("status")[0]!.textContent).toContain("API connected"));
     expect(screen.getByLabelText("Last API request").textContent).toContain("none yet");
   });

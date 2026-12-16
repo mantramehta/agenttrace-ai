@@ -175,6 +175,16 @@ function RunBody({ run, cases }: { run: RunDetail; cases: RunCases }) {
               <span className="mono">{formatUtc(run.persisted_at, true)}</span>
             </Detail>
             <Detail label="Note">{run.notice}</Detail>
+            <Detail label="Compare">
+              <span className="flex flex-wrap gap-x-4">
+                <Link to={routes.comparisons(run.run_id)} className="text-accent underline underline-offset-4">
+                  as the baseline
+                </Link>
+                <Link to={routes.comparisons(undefined, run.run_id)} className="text-accent underline underline-offset-4">
+                  as the candidate
+                </Link>
+              </span>
+            </Detail>
           </dl>
         </Panel>
       </div>

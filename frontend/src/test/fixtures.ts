@@ -1,6 +1,6 @@
 // TEST DATA ONLY. Typed against the generated API contract, so a backend change breaks these at compile
 // time. Values are synthetic and are never shown by the app; the app displays only what the API returns.
-import type { RunCases, RunDetail, RunPage, RunSummary, TrialAssertions, TrialDetail, TrialJudge, TrialSummary, TrialTraces, VersionPage } from "../api/types";
+import type { ComparisonView, RunCases, RunDetail, RunPage, RunSummary, TrialAssertions, TrialDetail, TrialJudge, TrialSummary, TrialTraces, VersionPage } from "../api/types";
 import { buildUrl } from "../api/client";
 import { DEFAULT_VIEW, type RunsView, toApiQuery } from "../runsQuery";
 
@@ -114,4 +114,46 @@ export function makeJudgeResult(over: Partial<JudgeResult> = {}): JudgeResult {
 
 export function makeJudge(results: JudgeResult[], trialId = 7, outcome = "passed"): TrialJudge {
   return { trial_id: trialId, trial_outcome: outcome, note: "synthetic advisory note", results };
+}
+
+type Comparison = ComparisonView["comparison"];
+type Side = Comparison["a"];
+type CaseDiff = Comparison["cases"][number];
+type AssertionDiffT = CaseDiff["assertions"][number];
+
+export const RUN_BASE = "run-20261201t100000z-aaaa0001";
+export const RUN_CAND = "run-20261202t100000z-bbbb0002";
+
+export function makeSide(over: Partial<Side> = {}): Side {
+  return {
+    label: "baseline", run_id: RUN_BASE, verdict: "PASS", trials: 2,
+    outcomes: { passed: 2, failed: 0, inconclusive: 0, errored: 0 }, critical_violations: 0,
+    cost: { known_usd: "0.0000300", upper_bound_usd: "0.0000300", complete: true, parts: ["agent"] }, ...over,
+  };
+}
+
+export function makeAssertionDiff(id: string, over: Partial<AssertionDiffT> = {}): AssertionDiffT {
+  return { assertion_id: id, a: { passed: 1 }, b: { passed: 1 }, vacuous_a: 0, vacuous_b: 0, ...over };
+}
+
+export function makeCaseDiff(caseId: string, over: Partial<CaseDiff> = {}): CaseDiff {
+  return {
+    case_id: caseId, label: "unchanged",
+    outcomes_a: { passed: 1, failed: 0, inconclusive: 0, errored: 0 }, outcomes_b: { passed: 1, failed: 0, inconclusive: 0, errored: 0 },
+    proven_failures_a: 0, proven_failures_b: 0, critical_a: 0, critical_b: 0,
+    assertions: [makeAssertionDiff("status")], ...over,
+  };
+}
+
+export function makeComparison(over: Partial<Comparison> = {}, view: Partial<ComparisonView> = {}): ComparisonView {
+  const comparison: Comparison = {
+    source: "provider_run", suite_id: "synthetic-suite",
+    a: makeSide(), b: makeSide({ label: "candidate", run_id: RUN_CAND }),
+    cases: [makeCaseDiff("case-a")], regression_observed: false, coverage_notes: [],
+    caveat: "synthetic engine caveat", ...over,
+  };
+  return {
+    baseline_run_id: comparison.a.run_id, candidate_run_id: comparison.b.run_id, comparison,
+    cost_difference: { known_usd: "0", upper_bound_usd: "0" }, ...view,
+  };
 }

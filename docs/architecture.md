@@ -101,7 +101,7 @@ changes a deterministic result (section 3.10).
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
-| React dashboard | Traces, ledger and version comparison in a browser | Foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3) built; comparisons planned |
+| React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3), comparisons (M4.4) |
 | CI agent-regression gate | Run and compare on demand, fail on regressions | Planned (M5) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
@@ -1003,3 +1003,26 @@ later v3 run PASS.
 
 **Limits.** Revealed input and output are pretty JSON per top-level field, not a chat-style transcript. The span tree has no virtualization (real traces have at most 8 spans).
 The selected span is not kept in the URL, so it is not bookmarkable.
+
+### 5.9 Comparisons (M4.4)
+
+**What.** The comparison page over the existing `GET /comparisons`, `GET /runs`, `GET /runs/{id}` and `GET /runs/{id}/cases`. No backend, schema, comparison rule or dependency
+change. The comparison engine (`runner/compare.py`, section 3.7) stays the only authority: the page displays its labels, counts, order and caveat, and never decides
+comparability itself.
+
+**Selection.** Baseline and candidate are URL parameters, validated with the run-id pattern; every change pushes a history entry. The run list uses the API's pagination
+(bounded pages, the total shown) and, once one run is chosen, starts at that run's suite as a convenience only; a typed run id reaches any run. Same-run pairs are not
+sent. Each side's run detail, the comparison and both runs' case lists are separate `useApi` requests keyed by the pair, so a superseded answer cannot overwrite a newer
+one and a failed case list does not hide the comparison.
+
+**Refusals and errors.** HTTP 422 whose detail starts `not comparable: ` is the engine's refusal and gets its own state with that fixed reason; a 422 validation error,
+404 and 503 use the shared error states. `checkComparison` rejects a response missing required fields as an unexpected response rather than show gaps that could read as zero.
+
+**Money.** Totals and differences are the API's decimal strings, signed by text. The API's `cost_difference.upper_bound_usd` is candidate upper bound minus baseline upper bound.
+When the baseline total is itself partial, the actual difference can lie on either side of it, so it is a difference of bounds, not a bound on the difference; the page labels it that
+way and shows it only when the exact difference is unknown. (Found while building M4.4; the API field name is unchanged.)
+
+**Trial links.** The comparison response has no trial ids. Each case lists each run's own trials from that run's case list; trials are never paired across runs.
+
+**Limits.** The list's suite narrowing and the side summaries depend on `GET /runs/{id}`; there is no suite list endpoint. Only four comparable ordered pairs exist in the
+stored data (v1 ↔ v2 refunds, first ↔ later v3 RAG); the other states are covered by synthetic tests.
