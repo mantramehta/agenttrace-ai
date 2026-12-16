@@ -44,3 +44,48 @@ def test_ci_runs_migrations_drift_guard_and_postgres_tests() -> None:
         "AGENTTRACE_DB_PASSWORD: ci-only-throwaway-password",
     ):
         assert required in text, required
+
+
+def test_ci_checks_the_frontend_without_databases_or_secrets() -> None:
+    """M4.1: a separate frontend job typechecks, lints, tests, checks the API contract and builds,
+    on a supported Node LTS, and needs no database service, credentials or repository secret."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    jobs = re.findall(r"^  ([a-z]+):\n    runs-on:", text, flags=re.MULTILINE)
+    assert jobs == ["checks", "postgres", "frontend"]  # the other two jobs are unchanged
+    job = text.split("\n  frontend:\n", 1)[1]  # the frontend job is the last one in the file
+    assert "runs-on: ubuntu-latest" in job
+    assert "working-directory: frontend" in job
+    assert (
+        "uses: actions/setup-node@v4" in job and "node-version: 24" in job
+    )  # current LTS (needs >=22.12)
+    assert "cache-dependency-path: frontend/package-lock.json" in job
+    commands = re.findall(r"^        run: (.+)$", job, flags=re.MULTILINE)
+    assert commands == [
+        "uv sync --locked",
+        "npm ci",
+        "npm run typecheck",
+        "npm run lint",
+        "npm test",
+        "npm run api:check",
+        "npm run build",
+    ]  # in this order: install, then every check; each one fails the job
+    code = "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
+    for forbidden in (
+        "secrets",
+        "AGENTTRACE_DB",
+        "ANTHROPIC",
+        "VOYAGE",
+        "docker",
+        "postgres",
+        "services:",
+        "env:",
+    ):
+        assert forbidden not in code, forbidden
+
+
+def test_the_frontend_package_declares_the_node_versions_ci_and_vite_need() -> None:
+    import json
+
+    package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    assert package["engines"]["node"] == ">=22.12"  # Vite 8's floor on the 22 line
+    assert package["scripts"]["test"] == "vitest run"  # the plain command: no loader workaround

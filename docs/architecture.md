@@ -1,7 +1,8 @@
 # AgentTrace AI: Architecture
 
 Status: **active development.** The evaluation foundation (M1) and retrieval with a groundedness judge (M2) are built,
-tested and verified with real model runs. A database and API, a dashboard and a read-only deployment (M3 to M6) are planned.
+tested and verified with real model runs. The database and read-only API (M3) are built for local use. The remaining roadmap is the React/TypeScript
+dashboard (M4, foundation built), a CI agent-regression gate (M5), and security, deployment and demo readiness (M6).
 The detailed sections below are written for engineers: tags such as (M1.4) show which step built each part, and
 [progress.md](progress.md) holds the commands and real output behind every claim.
 
@@ -99,10 +100,10 @@ changes a deterministic result (section 3.10).
 | Version comparison | Offline comparison of two saved runs, observed counts only | Built |
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
-| PostgreSQL and read-only API | Store runs in a database and serve them | Planned (M3) |
-| CI regression workflow | Run and compare on demand, fail on regressions | Planned (M4) |
-| React dashboard | Traces, ledger and version comparison in a browser | Planned (M5) |
-| Read-only public deployment | Show stored real runs; no public endpoint starts paid calls | Planned (M6) |
+| PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
+| React dashboard | Traces, ledger and version comparison in a browser | Foundation built (M4.1); screens planned (M4) |
+| CI agent-regression gate | Run and compare on demand, fail on regressions | Planned (M5) |
+| Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
 ### Packages
 
@@ -110,7 +111,7 @@ changes a deterministic result (section 3.10).
 |---|---|---|
 | `src/agenttrace` | Generic engine: tracing, LLM client, runner, assertions, storage, cost metering, comparison | Must never import `shopdesk` (enforced by `tests/unit/test_boundaries.py`) |
 | `src/shopdesk` | Demo agent: loop, tools, safe backend, policy rules, refund suite, versions | Uses only agenttrace's public API, like an external user would |
-| `frontend/` (M5, planned) | React and TypeScript dashboard | Types generated from the API's OpenAPI schema |
+| `frontend/` (M4.1 foundation, §5.6) | React and TypeScript dashboard | A client of the read-only API only; types generated from its OpenAPI schema; local only |
 
 ## 3. Components
 
@@ -535,7 +536,7 @@ refund under rule R2. The fix was to limit the judge to written-policy claims, w
 run passed: 15 of 15 checks, with three policy claims supported. The saved failed run stays unchanged. This is a smoke test, not a reliability measurement:
 retrieval ranking was close (the right passage ranked first in one run and second in the other), and the judge covered only the claims it selected.
 
-### 3.11 Persistence (M3), API (M3), CI (M0/M4), dashboard (M5), deployment (M6)
+### 3.11 Persistence (M3), API (M3), dashboard (M4), CI (M0 offline checks, M5 regression gate), security and deployment (M6)
 - **Foundation (M3.1, done):** `agenttrace.db` provides settings from `AGENTTRACE_DB_*` variables, one `Database` (engine + pool) per process, and one
   short-lived session per operation that commits only when asked.
 - **Schema (M3.2, done):** typed SQLAlchemy models in `agenttrace.db.models`, eight tables, described in §5.1.
@@ -544,9 +545,9 @@ retrieval ranking was close (the right passage ranked first in one run and secon
   authoritative. PostgreSQL concepts are explained in §5 as they are introduced.
 - **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet. M3 closed in §5.5 (M3.6).
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
-  PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow, using a
-  secret API key, runs on demand (M4).
-- **Deployment:** a **read-only** public dashboard of persisted real runs. No public endpoint triggers paid LLM calls.
+  PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow
+  (the M5 gate), using a secret API key, runs on demand. A frontend job (M4.1) typechecks, lints, tests and builds the dashboard with no secrets.
+- **Deployment (M6):** a **read-only** public dashboard of persisted real runs, after authentication and evidence-access controls exist. No public endpoint triggers paid LLM calls.
 
 ## 4. Decision log
 
@@ -563,6 +564,7 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 | Packaging | uv, one distribution, two packages | pip/poetry, multiple repos | Fast, lockfile, single test run; boundary enforced by a test |
 | Model | `claude-haiku-5-5` for v1 at effort `low` (chosen 2026-12-10 from the provider's pricing and model pages: $0.10 / $0.50 per MTok, current model) | Larger models for the first live run | Cheapest current model suits a 2-tool support agent; measured smoke cost replaces estimates |
 | Version files | TOML via `tomllib` | YAML | No new dependency |
+| Milestone order (decided 2026-12-16) | M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness | M4 regression gate, M5 dashboard, M6 deployment and docs (the earlier plan) | Owner decision. Build the dashboard first, so persisted evidence can be inspected before a CI gate acts on it, and do security and deployment last, on a finished product. Milestone logs written before the change keep their original labels. |
 | Relational keys | Keep `run_id`, `trace_id`, `span_id`, `config_sha256`; a surrogate key only for trials | New UUIDs everywhere | The IDs already exist in every artifact and are unique; replacing them would break the link to the JSON evidence |
 | Status columns | TEXT + CHECK built from the Python enums | Native PostgreSQL enum types | Adding a value to a native enum is awkward in migrations; a test keeps the CHECK and the enum identical |
 
@@ -894,6 +896,60 @@ session see PostgreSQL's defaults (tested, including on pooled connections that 
 3. A least-privilege SELECT-only database role for the API.
 4. TLS, rate limiting and request logging.
 5. No dependency on the `/docs` CDN (self-host the assets or disable the page).
-6. A narrow CORS allowlist, only when a browser frontend needs it.
+6. A narrow CORS allowlist, only when a browser frontend needs it from another origin. (The local dashboard uses a same-origin dev proxy and needs none.)
 
 The developer runbook is `docs/runbook.md`.
+
+
+### 5.6 Frontend foundation (M4.1)
+
+**Where and what.** `frontend/` is an isolated app in the monorepo (React 19, TypeScript 5.9, Vite 8, Tailwind CSS 4, React Router 8). It is not a
+Python package, imports nothing from the engine, and adds no backend code, schema or route: it is a client of the ten read-only GET routes. It is
+**local development only** and has no authentication of its own because the API has none.
+
+**Dependencies, kept minimal.** Runtime: `react`, `react-dom`, `react-router` (a test fails if this list grows). Development: Vite and its React and Tailwind
+plugins, TypeScript, ESLint with `typescript-eslint` and the React hooks rules, Vitest with jsdom and Testing Library, `openapi-typescript`, and one font
+(`@fontsource-variable/jetbrains-mono`, OFL licence, bundled at build time, so the runtime list does not change). There is no data-fetching library, state
+library, UI kit or icon set. The versions were chosen from what the tools themselves support:
+`typescript-eslint` requires TypeScript below 6.1 and `openapi-typescript` requires 5.x, so TypeScript is pinned to 5.9 although 7.0 exists.
+`npm audit` reports 0 vulnerabilities.
+
+**One contract, generated.** `frontend/openapi.json` is the API's OpenAPI schema, dumped from the FastAPI app object (no server or database), and
+`src/api/schema.d.ts` is generated from it. `npm run api:check` and a Python test (`tests/unit/test_frontend_contract.py`, in the normal offline CI) fail when the API
+changes without the snapshot being regenerated. Money is typed as an exact decimal string; `null` is unknown and `"0"` a known zero.
+
+**Reaching the API without CORS.** The browser only calls same-origin `/api/...`; the Vite dev server forwards them to the local API with the prefix removed.
+The proxy target must be a loopback origin without credentials or path (otherwise the dev server refuses to start), the dev server binds to `127.0.0.1`,
+and the API still has no CORS middleware (a cross-origin preflight to it is refused with 405).
+Observed with the real stack: with the API stopped, the proxy answers `502` with an empty body, which the client classifies as "API unreachable"; the API's own `503 database unavailable` is shown separately.
+
+**No secrets in the browser.** The app reads no `import.meta.env`, `process.env`, cookies or storage. Vite runs with `envDir: false`, so no `.env` file is loaded. The
+proxy variable has no `VITE_` prefix and is Node-only. The build contains no source maps, no external URLs that are fetched, and no environment values (checked).
+There is no CDN, remote font or analytics: the dashboard loads nothing from outside (the one font is a bundled 40 KB file; FastAPI's `/docs` page still loads from a CDN). Requests are anonymous GETs that are never cached.
+Tests guard each of these properties, and each guard was shown to fail when a violation was planted.
+
+**Screens.** Routes `/runs`, `/runs/:runId`, `/trials/:trialId` and `/comparisons` exist as placeholders (plus a not-found page). They use the shared shell, which has a skip link, landmarks,
+a live health indicator with text and a symbol for every state (never colour alone), light and dark themes with AA contrast, reduced-motion support, loading, error and empty states,
+and a page-level error boundary, so a response that does not match the generated types shows a fixed message instead of a blank screen.
+Ids from the address bar are validated before any request. Raw span inputs and outputs, system prompts and conversations are deliberately not displayed yet: they are sensitive
+evidence and will need an explicit, deliberate reveal.
+
+**Visual design (engineering console).** The look is a deliberate precision-instrument direction, not a generic SaaS dashboard; the rules live in `frontend/src/index.css` and are listed in `frontend/README.md`.
+- **Type:** readability first. The system sans carries titles, navigation, labels and prose; JetBrains Mono is kept for data (ids, metrics, timestamps, status codes, code) and the brand wordmark.
+- **Layout:** a left console rail with indexed channels (`01 RUNS`, `02 COMPARISONS`), the link lamp and a mode readout; a compact top bar on small screens. A telemetry strip above every page
+  shows the last real API request (method, path, status, measured milliseconds). The health poll is excluded so it cannot overwrite the user's own requests.
+- **Surfaces:** hairline panes with square corners and crop-mark ticks over a barely visible measurement grid. No rounded cards, gradients or glass.
+- **Colour as signal:** PASS, FAIL, INCONCLUSIVE and ERROR each have a hue, a glyph and a pattern, and a test requires WCAG AA contrast for every text pair in both themes.
+  ERROR (the harness broke) is never rendered as FAIL (the agent misbehaved). The brand accent is cobalt, and the mark is a trace waterfall with a highlighted critical path.
+- **Themes:** light and dark follow the system setting. There is deliberately no stored preference, because the app uses no browser storage.
+- **Verified in a real browser** (headless Chrome through the DevTools protocol) at 1440, 820 and 390 px wide, in both themes, for the loading, empty, error, render-error, hover and keyboard-focus states,
+  with horizontal overflow measured (none) rather than eyeballed.
+
+**CI.** A separate `frontend` job in `.github/workflows/ci.yml` runs on Node 24 (the current LTS; the package declares `>=22.12`): `npm ci`, typecheck, ESLint, the tests, the API-contract
+drift check and a production build. The contract check needs Python and `uv` to print the schema from the FastAPI app object, but no database, server, provider credential or repository secret. The job
+was linted with `actionlint`, and the same steps were run in clean Node 24 and Node 22 Linux containers. A Python test in the normal suite pins the job's steps and forbids databases, secrets and provider variables in it.
+The existing `checks` and `postgres` jobs are unchanged.
+
+**Known limits.** No production build is served by anything (preview only), the frontend CI job has not yet run on GitHub (it is verified locally and with `actionlint`), no runtime validation of API
+responses (the types are compile-time and guarded by the contract check), and no authentication. Under Git Bash on the Windows development machine Vitest sometimes fails every file; use PowerShell or WSL
+(`frontend/README.md`). Details: `frontend/README.md`.

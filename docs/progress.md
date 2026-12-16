@@ -30,9 +30,126 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.4 | Transactional import of saved runs into PostgreSQL | done | 2026-12-16 | [M3.4 log](#m34--importing-saved-runs-into-postgresql) |
 | M3.5 | Read-only query layer and FastAPI app | done | 2026-12-16 | [M3.5 log](#m35--read-only-api) |
 | M3.6 | Final backend hardening and handoff (runbook, timeout, tests) | done. **M3 is functionally complete for local development; it is not production-ready (no authentication).** | 2026-12-16 | [M3.6 log](#m36--final-backend-hardening-and-handoff) |
-| M4 | Live regression workflow | not started | | |
-| M5 | Dashboard | not started | | |
-| M6 | Read-only deployment + docs | not started | | |
+| M4 | React/TypeScript dashboard | in progress: M4.1 (foundation, design, CI job) done locally, not committed; the real screens are not built | 2026-12-16 | [M4.1 log](#m41--frontend-foundation) |
+| M5 | CI agent-regression gate | not started | | |
+| M6 | Security, deployment and demo readiness | not started | | |
+
+**Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
+the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
+before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
+order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M4.1 — Frontend foundation
+
+**Scope:** an isolated React, TypeScript, Vite and Tailwind app that consumes the existing read-only API: routing, a typed API client, a health and connection indicator, loading, error and empty
+states, checks, CI and documentation, with a deliberately designed interface. **Not built:** the real runs dashboard, trace visualization, any write or execution path, deployment. No backend code,
+schema or migration changed, and no Python engine file was modified.
+
+**Roadmap.** M4.1 is the first step of M4 (the dashboard) under the reordered roadmap (see the decision above the milestone logs).
+
+**Built:**
+- `frontend/`: config (`package.json` and lockfile, `vite.config.ts`, `vite.proxy.ts`, two `tsconfig`s, ESLint), `openapi.json` and `scripts/` (contract dump and generate/check), and `src/`:
+  - `api/`: generated `schema.d.ts`, types, client, request telemetry, errors, `useApi`, health provider.
+  - `components/`: Layout, Logo, Panel, VerdictChip, HealthIndicator, StateViews, PageHeader, RouteErrorBoundary.
+  - `pages/`: five screens. Plus tests, and `tests/` (proxy, contrast and security tests).
+- `.github/workflows/ci.yml`: a new `frontend` job. The `checks` and `postgres` jobs are unchanged.
+- Python tests: `test_frontend_contract.py` (3: the committed OpenAPI snapshot must match the API) and two new tests in `test_ci_offline.py` (the frontend job's exact steps; Node engines).
+- Docs: `frontend/README.md`, runbook section 7, README, architecture §5.6 (design, CI, limits).
+
+**Decisions:**
+- **Compatible stack, not newest stack.** TypeScript 7.0 exists, but `typescript-eslint` needs below 6.1 and `openapi-typescript` needs 5.x, so TypeScript is pinned to 5.9.3. Everything else is current (Vite 8.4, React 19.3, Tailwind 4.3,
+  React Router 8.5, Vitest 5.1, ESLint 10).
+- **Minimal dependencies:** three runtime packages (`react`, `react-dom`, `react-router`; a test fails if the list grows) and 19 development packages. One of those is a font, deliberately: you asked for strong, intentional typography,
+  and system fonts differ too much between machines. `@fontsource-variable/jetbrains-mono` (OFL licence) is bundled by Vite as one 40 KB Latin file, so nothing loads from a CDN and the runtime list is unchanged.
+- **Generated, not hand-copied, contract,** with two drift guards: `npm run api:check` (now also a CI step) and a Python test that runs in the existing CI.
+- **Vite proxy, no CORS.** The target must be loopback with no credentials or the dev server refuses to start. `envDir: false` means no `.env` file is ever loaded.
+- **Design direction: engineering console, tuned for readability** (full rules in `frontend/README.md` and architecture §5.6). A console rail with indexed channels, a telemetry strip showing the last real request (path, status, measured
+  latency), hairline panes with crop-mark ticks over a barely visible grid, readable sans for titles, navigation and labels with mono kept for data (ids, metrics, status codes, code), a trace-waterfall brand mark, and a four-state result language where each state has a hue, a glyph and a pattern.
+  No rounded cards, gradients, glass effects, charts or landing-page elements.
+- **Light and dark follow the system; no stored preference,** because the app deliberately uses no browser storage (a test enforces it).
+
+**Review round (roadmap, design, CI), with what the review found:**
+1. **Baseline critique.** I rendered the first version in a real browser before changing it. It was the generic rounded-card SaaS look you asked me to avoid, so the interface was redesigned from the tokens up.
+2. **A screenshot mistake of mine, caught.** My first "light" and "dark" captures were identical because my script read its arguments off by one. I replaced it with a DevTools-protocol harness that forces the theme through the media feature and
+   *verifies* it from the page's computed background colour, emulates a true 390 px mobile viewport, and measures horizontal overflow. It also showed that the clipping I first suspected on mobile was a headless-window artifact, not a layout bug.
+3. **Real UI defects found by looking and fixed:**
+   - The nav hint wrapped inside the rail.
+   - The checklist markers broke across lines.
+   - The mobile header took three rows.
+   - The rail overflowed on very short viewports.
+   - The Runs nav item was not highlighted on a trial page.
+   - The logo announced "current page" twice for screen readers.
+   - A breadcrumb and an eyebrow label duplicated each other, and the breadcrumb ended in a dangling separator.
+4. **Robustness gap found and fixed.** A page whose data did not match the generated types blanked the whole app. A page-level error boundary now shows a fixed message (no stack, no response body) and keeps the console usable; two tests prove it,
+   including that a secret in the malformed response is not shown.
+5. **Accessibility is tested, not claimed.** `tests/contrast.test.ts` parses the real stylesheet and requires WCAG AA contrast for 18 text pairs in each theme and 3:1 for the focus ring. My first palette passed.
+6. **Vitest and Git Bash: an earlier misdiagnosis, corrected.** The first version of this log said Vitest 5's "native" config loader broke multi-file runs and added `--configLoader runner`. That was wrong. During this round the same failure appeared
+   with every loader, even for a one-line test, and only in Git Bash: PowerShell passes under every loader and with the plain `vitest run`, and Linux (Node 24 and Node 22 containers) passes the plain command. The exact mechanism under Git Bash was not pinned down. The deprecated flag was removed, the plain command is
+   used (and pinned by a test), and the README says to use PowerShell or WSL.
+7. **Workflow linted with a real linter.** `actionlint` passes the workflow, and was shown to fail on a planted typo. My first draft also tripped an existing safeguard (a comment containing the text "secrets."), which is how that guard is meant to work.
+
+**Owner review feedback and the follow-up (2026-12-16).** After reviewing the live dashboard, you asked to keep the identity, branding and both themes, and to make three minor adjustments only, with no further redesign until real evaluation data fills the screens:
+the background grid is now far fainter (light 0.014 and 0.028 alpha, dark 0.016 and 0.032, down from 0.04/0.075 and 0.05/0.1); monospace is reduced to data and the brand (page titles, navigation, panel and button labels, the footer and error titles now use the system sans, and labels are
+sentence case instead of tracked uppercase; the checklist marker is a small square, not `[ ]`); and the "cybersecurity terminal" feel comes from that chrome, not from the layout, which is unchanged. No component structure, colour token or behavior changed.
+
+**Scope and hygiene review of all 53 changed files (same round):**
+- **Scope.** Every file belongs to the frontend foundation, its CI job, its contract guard, or its documentation. No file under `src/` (the Python engine), no migration and no schema changed.
+- **Unnecessary abstractions removed.** 22 exports had no production consumer. Six one-line type aliases added "for M4.2" (`RunSummary`, `TrialSummary`, `Verdict`, `RunStatus`, `RunSort`, `Money`) were deleted (the money rule is now a comment beside the types), 10 internal symbols were un-exported, and an unused `test:watch` script was removed.
+  The other 6 are test support or behavior that tests check, and were kept: `resetTelemetry` (labeled test-only), `lastRequest`, `buildUrl`, `resultKind`, and the test helpers `fakeApi` and `HEALTH_OK`.
+- **Duplication accepted, with reasons.** The run and trial placeholder pages repeat a small invalid-id alert and a head component; both pages are rewritten in M4.2, so abstracting them now would be premature. The schema dump exists twice (`dump_openapi.py` and the Python contract test) by design, and a test pins that they are identical.
+- **Hygiene.** Ten files had CRLF line endings, which I found only because my first check was a false negative (a shell quoting problem, so I re-counted the bytes in Python). All are now LF, per `.gitattributes`. No temporary screenshots, test scripts, build output, `node_modules` or secrets are among the files, and the earlier temporary live test was already deleted.
+
+**Evidence (2026-12-16, local, PostgreSQL 18.7, Node 24.14 on Windows):**
+
+```
+$ uv run pytest -q                                   -> 1495 passed, 136 deselected   (1490 + 5 new)
+$ uv run --env-file .env pytest -m postgres -q       -> 136 passed, 1495 deselected   (no skips)
+$ uv run --env-file .env alembic current / check     -> 7751e3481bb0 (head) / No new upgrade operations detected.
+$ uv run ruff check . / ruff format --check .        -> All checks passed! / 175 files already formatted
+$ uv lock --check                                    -> Resolved 41 packages   (no Python dependency change)
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/api src/agenttrace/persistence src/agenttrace/db \
+      tests/unit/test_frontend_contract.py tests/unit/test_ci_offline.py frontend/scripts/dump_openapi.py
+                                                     -> 0 errors, 0 warnings, 0 informations
+$ cd frontend && npm run check                       -> typecheck (app + config) clean, ESLint clean, 8 files / 138 tests passed, "API contract up to date"
+$ npm run build                                      -> 112 modules; js 283 kB (89.6 kB gzip), css 22 kB, font 40 kB; no source maps
+$ npm audit                                          -> found 0 vulnerabilities
+$ actionlint .github/workflows/ci.yml                -> exit 0 (and exit 1 on a deliberately broken copy)
+```
+
+**CI simulation on Linux (what the new `frontend` job will run).** Clean `node:24-slim` (Node 24.24, npm 11.21) and `node:22-slim` (Node 22.24) containers, a repo-shaped copy with no `node_modules`, `npm ci` from the committed lockfile
+(264 packages; the Windows-generated lockfile does carry the Linux native binaries), then typecheck, lint, the plain `npm test` and the build:
+
+| | Node 22.24 | Node 24.24 (final, frozen sources) |
+|---|---|---|
+| `npm ci` | passed | passed |
+| typecheck, ESLint | passed | passed |
+| `npm test` (repeated) | 137 of 137, three times | 138 of 138, twice |
+| `npm run build` | passed | passed |
+
+The Node 22 run used sources from just before the final breadcrumb change (137 tests); the Node 24 run is on the final sources (138). `api:check` needs Python and `uv`, which these containers lack, so it was run natively on Windows (passes); the Python test of the same snapshot
+runs in the normal suite. An earlier Linux run failed one test because my first simulation copied only `frontend/`; that test reads the repository's root `.gitignore`, which exists in a real checkout and in the corrected simulation.
+
+
+**Browser review (headless Chrome via the DevTools protocol; screenshots are not in the repository).** Fifteen renderings were captured and inspected, at 1440, 820 and 390 px (2× density on mobile), in both themes, with real data from the
+five historical runs: the runs screen, the FAIL run, a failed trial, comparisons, the tablet and mobile layouts, hover and keyboard-focus (a real Tab key press) states, and the loading, empty, API-unreachable, database-down and render-error states.
+Horizontal overflow was measured in all 15 and was zero in every one. The screenshots are in `C:\Users\mantr\AppData\Local\Temp\shots`; selected ones can be committed under `docs/` if you want them in the repository.
+
+**Final checks (real stack, the five historical runs):**
+- **Typed client through the proxy:** a temporary live test (deleted afterwards) opened all five runs through the Vite proxy: 5 runs in the expected order and verdicts, exact costs (`"0.0009134"`, `"0.0003365"`, `"0.00000176"`), `null`
+  judge cost where no judge ran, every run's trials, cases, trace, assertions and judge, totals of **45 trials, 236 spans and 364 assertions** (equal to the database), four versions, both comparisons (cost difference `"0.0009437"`, and
+  `null` where embeddings make it unknown) and the 404 mapping.
+- **Proxy is loopback only:** the dev server refused `http://example.com`, a private address, an address with embedded credentials and an `https` URL at startup, and the credential was not echoed.
+- **Security properties:** the production bundle has no source maps, no `.env` or secret strings, no storage or cookie use, and its only `url()` is the local font. Earlier integration evidence still holds: proxy responses byte-identical to the API, no CORS headers,
+  a cross-origin preflight and a POST both refused with 405, API stopped gives the proxy's 502 which the client reports as unreachable.
+- **No side effects:** both servers were bound to 127.0.0.1 only and were stopped. The hash of every row of `agenttrace_dev` and the hash of all 64 files in `runs/` are identical to the pre-M4 snapshots, and the API and dev-server logs contain no password and no traceback.
+
+**Limitations / remaining work:**
+- **Placeholder screens only.** Not built: the runs table with filters and paging, run and trial details, the trace and span tree, assertion and judge views, the comparison view, and a deliberate reveal for sensitive evidence.
+- **The frontend CI job has not run on GitHub yet.** It is linted with `actionlint` and its steps were run in clean Linux containers, but only a push proves it.
+- **No runtime validation of API responses** (the types are compile-time, guarded by the contract check); the error boundary limits the damage of a mismatch.
+- **Light and dark follow the system only,** with no toggle.
+- **Windows/Git Bash:** Vitest can fail there (see item 6); use PowerShell or WSL.
+- **No production serving story,** and no authentication anywhere: still local only, and the footer says so on every page.
 
 ## M3.6 — Final backend hardening and handoff
 

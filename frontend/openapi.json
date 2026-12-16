@@ -1,0 +1,2306 @@
+{
+  "components": {
+    "schemas": {
+      "AssertionDiff": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "A",
+            "type": "object"
+          },
+          "assertion_id": {
+            "title": "Assertion Id",
+            "type": "string"
+          },
+          "b": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "B",
+            "type": "object"
+          },
+          "vacuous_a": {
+            "title": "Vacuous A",
+            "type": "integer"
+          },
+          "vacuous_b": {
+            "title": "Vacuous B",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assertion_id",
+          "a",
+          "b",
+          "vacuous_a",
+          "vacuous_b"
+        ],
+        "title": "AssertionDiff",
+        "type": "object"
+      },
+      "AssertionView": {
+        "properties": {
+          "actual": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "assertion_id": {
+            "title": "Assertion Id",
+            "type": "string"
+          },
+          "critical": {
+            "title": "Critical",
+            "type": "boolean"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "expected": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "explanation": {
+            "title": "Explanation",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "assertion_id",
+          "position",
+          "kind",
+          "critical",
+          "outcome",
+          "explanation",
+          "expected",
+          "actual",
+          "evidence"
+        ],
+        "title": "AssertionView",
+        "type": "object"
+      },
+      "CaseComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "assertions": {
+            "items": {
+              "$ref": "#/components/schemas/AssertionDiff"
+            },
+            "title": "Assertions",
+            "type": "array"
+          },
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "critical_a": {
+            "title": "Critical A",
+            "type": "integer"
+          },
+          "critical_b": {
+            "title": "Critical B",
+            "type": "integer"
+          },
+          "label": {
+            "enum": [
+              "observed_regression",
+              "observed_fix",
+              "changed",
+              "unchanged"
+            ],
+            "title": "Label",
+            "type": "string"
+          },
+          "outcomes_a": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes A",
+            "type": "object"
+          },
+          "outcomes_b": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes B",
+            "type": "object"
+          },
+          "proven_failures_a": {
+            "title": "Proven Failures A",
+            "type": "integer"
+          },
+          "proven_failures_b": {
+            "title": "Proven Failures B",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id",
+          "outcomes_a",
+          "outcomes_b",
+          "proven_failures_a",
+          "proven_failures_b",
+          "critical_a",
+          "critical_b",
+          "assertions",
+          "label"
+        ],
+        "title": "CaseComparison",
+        "type": "object"
+      },
+      "CaseView": {
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "critical_violations": {
+            "title": "Critical Violations",
+            "type": "integer"
+          },
+          "errored": {
+            "title": "Errored",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "inconclusive": {
+            "title": "Inconclusive",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "integer"
+          },
+          "trials": {
+            "items": {
+              "$ref": "#/components/schemas/TrialSummary"
+            },
+            "title": "Trials",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "position",
+          "recorded",
+          "passed",
+          "failed",
+          "inconclusive",
+          "errored",
+          "critical_violations",
+          "trials"
+        ],
+        "title": "CaseView",
+        "type": "object"
+      },
+      "ComparisonView": {
+        "properties": {
+          "baseline_run_id": {
+            "title": "Baseline Run Id",
+            "type": "string"
+          },
+          "candidate_run_id": {
+            "title": "Candidate Run Id",
+            "type": "string"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/RunComparison"
+          },
+          "cost_difference": {
+            "$ref": "#/components/schemas/CostDifference"
+          }
+        },
+        "required": [
+          "baseline_run_id",
+          "candidate_run_id",
+          "comparison",
+          "cost_difference"
+        ],
+        "title": "ComparisonView",
+        "type": "object"
+      },
+      "CostDifference": {
+        "description": "candidate - baseline. `known_usd` only when both totals are exact; otherwise null.",
+        "properties": {
+          "known_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Known Usd"
+          },
+          "upper_bound_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper Bound Usd"
+          }
+        },
+        "required": [
+          "known_usd",
+          "upper_bound_usd"
+        ],
+        "title": "CostDifference",
+        "type": "object"
+      },
+      "CostEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "known_usd": {
+            "title": "Known Usd",
+            "type": "string"
+          },
+          "parts": {
+            "default": [
+              "agent"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "upper_bound_usd": {
+            "title": "Upper Bound Usd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "known_usd",
+          "upper_bound_usd",
+          "complete"
+        ],
+        "title": "CostEvidence",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "Health": {
+        "properties": {
+          "database": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "title": "Database",
+            "type": "string"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "string"
+          },
+          "schema_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Revision"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unavailable",
+              "schema_mismatch"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "database",
+          "schema_revision",
+          "expected_revision"
+        ],
+        "title": "Health",
+        "type": "object"
+      },
+      "JsonValue": {},
+      "JudgeResultView": {
+        "properties": {
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Claims",
+            "type": "array"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "passages": {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Passages",
+            "type": "array"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "requested_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Model"
+          },
+          "responding_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responding Model"
+          },
+          "response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Id"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "template_sha256": {
+            "title": "Template Sha256",
+            "type": "string"
+          },
+          "template_version": {
+            "title": "Template Version",
+            "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "required": [
+          "kind",
+          "template_version",
+          "template_sha256",
+          "status",
+          "verdict",
+          "reason",
+          "trace_id",
+          "requested_model",
+          "responding_model",
+          "response_id",
+          "input_tokens",
+          "output_tokens",
+          "cost_usd",
+          "problems",
+          "passages",
+          "claims"
+        ],
+        "title": "JudgeResultView",
+        "type": "object"
+      },
+      "RunCases": {
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CaseView"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "trials_per_case": {
+            "title": "Trials Per Case",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "trials_per_case",
+          "cases"
+        ],
+        "title": "RunCases",
+        "type": "object"
+      },
+      "RunComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/RunSide"
+          },
+          "b": {
+            "$ref": "#/components/schemas/RunSide"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CaseComparison"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "caveat": {
+            "default": "Observed counts only. LLM output varies between runs and a few trials cannot establish reliability: a difference here is not proof of an improvement or a regression.",
+            "title": "Caveat",
+            "type": "string"
+          },
+          "coverage_notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Coverage Notes",
+            "type": "array"
+          },
+          "regression_observed": {
+            "title": "Regression Observed",
+            "type": "boolean"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "suite_id": {
+            "title": "Suite Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "suite_id",
+          "a",
+          "b",
+          "cases",
+          "regression_observed"
+        ],
+        "title": "RunComparison",
+        "type": "object"
+      },
+      "RunCost": {
+        "description": "As recorded in the run's cost summaries. Embedding spend is only ever an upper bound.",
+        "properties": {
+          "agent_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Complete"
+          },
+          "agent_known_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Known Usd"
+          },
+          "agent_upper_bound_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Upper Bound Usd"
+          },
+          "embedding_upper_bound_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedding Upper Bound Usd"
+          },
+          "judge_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Complete"
+          },
+          "judge_known_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Known Usd"
+          },
+          "judge_upper_bound_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Upper Bound Usd"
+          }
+        },
+        "required": [
+          "agent_known_usd",
+          "agent_upper_bound_usd",
+          "agent_complete",
+          "judge_known_usd",
+          "judge_upper_bound_usd",
+          "judge_complete",
+          "embedding_upper_bound_usd"
+        ],
+        "title": "RunCost",
+        "type": "object"
+      },
+      "RunDetail": {
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/RunCost"
+          },
+          "critical_violations": {
+            "title": "Critical Violations",
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "title": "Finished At",
+            "type": "string"
+          },
+          "git_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Sha"
+          },
+          "notice": {
+            "title": "Notice",
+            "type": "string"
+          },
+          "persisted_at": {
+            "format": "date-time",
+            "title": "Persisted At",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "suite_id": {
+            "title": "Suite Id",
+            "type": "string"
+          },
+          "trial_list": {
+            "items": {
+              "$ref": "#/components/schemas/TrialSummary"
+            },
+            "title": "Trial List",
+            "type": "array"
+          },
+          "trials": {
+            "$ref": "#/components/schemas/TrialCounts"
+          },
+          "trials_per_case": {
+            "title": "Trials Per Case",
+            "type": "integer"
+          },
+          "verdict": {
+            "title": "Verdict",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "run_id",
+          "suite_id",
+          "source",
+          "status",
+          "verdict",
+          "version",
+          "started_at",
+          "finished_at",
+          "trials",
+          "critical_violations",
+          "cost",
+          "notice",
+          "git_sha",
+          "trials_per_case",
+          "persisted_at",
+          "trial_list"
+        ],
+        "title": "RunDetail",
+        "type": "object"
+      },
+      "RunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "RunPage",
+        "type": "object"
+      },
+      "RunSide": {
+        "additionalProperties": false,
+        "properties": {
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CostEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "critical_violations": {
+            "title": "Critical Violations",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Outcomes",
+            "type": "object"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "trials": {
+            "title": "Trials",
+            "type": "integer"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          }
+        },
+        "required": [
+          "label",
+          "run_id",
+          "verdict",
+          "trials",
+          "outcomes",
+          "critical_violations",
+          "cost"
+        ],
+        "title": "RunSide",
+        "type": "object"
+      },
+      "RunSort": {
+        "enum": [
+          "-started_at",
+          "started_at",
+          "-finished_at",
+          "finished_at",
+          "run_id",
+          "-run_id",
+          "suite_id"
+        ],
+        "title": "RunSort",
+        "type": "string"
+      },
+      "RunStatus": {
+        "enum": [
+          "completed",
+          "incomplete"
+        ],
+        "title": "RunStatus",
+        "type": "string"
+      },
+      "RunSummary": {
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/RunCost"
+          },
+          "critical_violations": {
+            "title": "Critical Violations",
+            "type": "integer"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "title": "Finished At",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "suite_id": {
+            "title": "Suite Id",
+            "type": "string"
+          },
+          "trials": {
+            "$ref": "#/components/schemas/TrialCounts"
+          },
+          "verdict": {
+            "title": "Verdict",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "run_id",
+          "suite_id",
+          "source",
+          "status",
+          "verdict",
+          "version",
+          "started_at",
+          "finished_at",
+          "trials",
+          "critical_violations",
+          "cost"
+        ],
+        "title": "RunSummary",
+        "type": "object"
+      },
+      "SpanView": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Attributes",
+            "type": "object"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "input": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "output": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "parent_span_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Span Id"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "span_id": {
+            "format": "uuid",
+            "title": "Span Id",
+            "type": "string"
+          },
+          "start_time": {
+            "format": "date-time",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "span_id",
+          "parent_span_id",
+          "seq",
+          "kind",
+          "name",
+          "status",
+          "start_time",
+          "end_time",
+          "duration_ms",
+          "input",
+          "output",
+          "attributes",
+          "error"
+        ],
+        "title": "SpanView",
+        "type": "object"
+      },
+      "TraceView": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Attributes",
+            "type": "object"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "end_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Time"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "agent",
+              "judge"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/SpanView"
+            },
+            "title": "Spans",
+            "type": "array"
+          },
+          "start_time": {
+            "format": "date-time",
+            "title": "Start Time",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "trace_id": {
+            "format": "uuid",
+            "title": "Trace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trace_id",
+          "role",
+          "name",
+          "status",
+          "start_time",
+          "end_time",
+          "duration_ms",
+          "attributes",
+          "error",
+          "spans"
+        ],
+        "title": "TraceView",
+        "type": "object"
+      },
+      "TrialAssertions": {
+        "properties": {
+          "assertions": {
+            "items": {
+              "$ref": "#/components/schemas/AssertionView"
+            },
+            "title": "Assertions",
+            "type": "array"
+          },
+          "trial_id": {
+            "title": "Trial Id",
+            "type": "integer"
+          },
+          "trial_outcome": {
+            "title": "Trial Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trial_id",
+          "trial_outcome",
+          "assertions"
+        ],
+        "title": "TrialAssertions",
+        "type": "object"
+      },
+      "TrialCounts": {
+        "properties": {
+          "errored": {
+            "title": "Errored",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "inconclusive": {
+            "title": "Inconclusive",
+            "type": "integer"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "integer"
+          },
+          "planned": {
+            "title": "Planned",
+            "type": "integer"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "planned",
+          "recorded",
+          "passed",
+          "failed",
+          "inconclusive",
+          "errored"
+        ],
+        "title": "TrialCounts",
+        "type": "object"
+      },
+      "TrialDetail": {
+        "properties": {
+          "agent_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Cost Usd"
+          },
+          "agent_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Status"
+          },
+          "agent_trace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Trace Id"
+          },
+          "assertion_outcomes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Assertion Outcomes",
+            "type": "object"
+          },
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "critical_violation": {
+            "title": "Critical Violation",
+            "type": "boolean"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/TrialError"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "evidence_truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Truncated"
+          },
+          "execution_complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Complete"
+          },
+          "finding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding"
+          },
+          "infrastructure_failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Infrastructure Failure"
+          },
+          "judge_kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Judge Kinds",
+            "type": "array"
+          },
+          "judge_trace_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judge Trace Id"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "proven_failure": {
+            "title": "Proven Failure",
+            "type": "boolean"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "trial_id": {
+            "title": "Trial Id",
+            "type": "integer"
+          },
+          "trial_index": {
+            "title": "Trial Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trial_id",
+          "case_id",
+          "trial_index",
+          "outcome",
+          "critical_violation",
+          "proven_failure",
+          "finding",
+          "agent_cost_usd",
+          "run_id",
+          "execution_complete",
+          "infrastructure_failure",
+          "agent_status",
+          "errors",
+          "evidence_truncated",
+          "agent_trace_id",
+          "judge_trace_id",
+          "assertion_outcomes",
+          "judge_kinds"
+        ],
+        "title": "TrialDetail",
+        "type": "object"
+      },
+      "TrialError": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "code"
+        ],
+        "title": "TrialError",
+        "type": "object"
+      },
+      "TrialJudge": {
+        "properties": {
+          "note": {
+            "default": "Judge results are advisory evidence. The trial outcome is decided by the deterministic assertions and is never changed by a judge result.",
+            "title": "Note",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/JudgeResultView"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "trial_id": {
+            "title": "Trial Id",
+            "type": "integer"
+          },
+          "trial_outcome": {
+            "title": "Trial Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trial_id",
+          "trial_outcome",
+          "results"
+        ],
+        "title": "TrialJudge",
+        "type": "object"
+      },
+      "TrialSummary": {
+        "properties": {
+          "agent_cost_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Cost Usd"
+          },
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "critical_violation": {
+            "title": "Critical Violation",
+            "type": "boolean"
+          },
+          "finding": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "proven_failure": {
+            "title": "Proven Failure",
+            "type": "boolean"
+          },
+          "trial_id": {
+            "title": "Trial Id",
+            "type": "integer"
+          },
+          "trial_index": {
+            "title": "Trial Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trial_id",
+          "case_id",
+          "trial_index",
+          "outcome",
+          "critical_violation",
+          "proven_failure",
+          "finding",
+          "agent_cost_usd"
+        ],
+        "title": "TrialSummary",
+        "type": "object"
+      },
+      "TrialTraces": {
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "judge": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trial_id": {
+            "title": "Trial Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "trial_id",
+          "agent",
+          "judge"
+        ],
+        "title": "TrialTraces",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "Verdict": {
+        "enum": [
+          "PASS",
+          "FAIL",
+          "INCONCLUSIVE"
+        ],
+        "title": "Verdict",
+        "type": "string"
+      },
+      "VersionPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VersionView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "VersionPage",
+        "type": "object"
+      },
+      "VersionRef": {
+        "properties": {
+          "config_sha256": {
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_sha256",
+          "version",
+          "model",
+          "effort"
+        ],
+        "title": "VersionRef",
+        "type": "object"
+      },
+      "VersionView": {
+        "properties": {
+          "config_sha256": {
+            "title": "Config Sha256",
+            "type": "string"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effort"
+          },
+          "first_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Started At"
+          },
+          "last_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Started At"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "settings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Settings",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config_sha256",
+          "version",
+          "model",
+          "effort",
+          "settings",
+          "runs",
+          "first_started_at",
+          "last_started_at"
+        ],
+        "title": "VersionView",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Read-only access to persisted evaluation runs. No authentication: local use only.",
+    "title": "AgentTrace AI (read-only)",
+    "version": "0.0.1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/comparisons": {
+      "get": {
+        "operationId": "compare_comparisons_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "baseline",
+            "required": true,
+            "schema": {
+              "pattern": "^run-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$",
+              "title": "Baseline",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "candidate",
+            "required": true,
+            "schema": {
+              "pattern": "^run-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$",
+              "title": "Candidate",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComparisonView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Compare"
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Health"
+      }
+    },
+    "/runs": {
+      "get": {
+        "operationId": "list_runs_runs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "verdict",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Verdict"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Verdict"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RunStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "suite_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Suite Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "config_sha256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Config Sha256"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "query",
+            "name": "started_from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "started_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RunSort",
+              "default": "-started_at"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Runs"
+      }
+    },
+    "/runs/{run_id}": {
+      "get": {
+        "operationId": "get_run_runs__run_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run"
+      }
+    },
+    "/runs/{run_id}/cases": {
+      "get": {
+        "operationId": "get_run_cases_runs__run_id__cases_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^run-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCases"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Cases"
+      }
+    },
+    "/trials/{trial_id}": {
+      "get": {
+        "operationId": "get_trial_trials__trial_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trial_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Trial Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trial"
+      }
+    },
+    "/trials/{trial_id}/assertions": {
+      "get": {
+        "operationId": "get_trial_assertions_trials__trial_id__assertions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trial_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Trial Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialAssertions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trial Assertions"
+      }
+    },
+    "/trials/{trial_id}/judge": {
+      "get": {
+        "operationId": "get_trial_judge_trials__trial_id__judge_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trial_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Trial Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialJudge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trial Judge"
+      }
+    },
+    "/trials/{trial_id}/trace": {
+      "get": {
+        "operationId": "get_trial_trace_trials__trial_id__trace_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "trial_id",
+            "required": true,
+            "schema": {
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Trial Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrialTraces"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trial Trace"
+      }
+    },
+    "/versions": {
+      "get": {
+        "operationId": "list_versions_versions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Versions"
+      }
+    }
+  }
+}

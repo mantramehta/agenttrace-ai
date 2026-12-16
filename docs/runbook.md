@@ -10,6 +10,7 @@ root. Nothing here calls a model provider or spends money.
 
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.12 and the dependencies).
 - Docker Desktop (Engine and Compose) for the local PostgreSQL 18.
+- Node 22.12 or newer with npm, only for the optional dashboard (section 7).
 - Git.
 
 ```
@@ -88,7 +89,26 @@ Browse and try every endpoint at **http://127.0.0.1:8000/docs** (interactive) or
 page loads its JavaScript and CSS from a public CDN (jsdelivr), so opening it makes your browser contact that CDN, and it does not work
 offline.
 
-## 7. Run the tests
+## 7. Start the dashboard (frontend, optional)
+
+The React dashboard lives in `frontend/` (M4.1 is only the foundation: routing, a typed API client and placeholder screens). It needs
+Node 22.12 or newer and, like the API, is **local only**.
+
+```
+docker compose up -d --wait                                  # terminal 1: PostgreSQL (section 3)
+uv run --env-file .env python -m agenttrace.api              # terminal 2: API on http://127.0.0.1:8000
+cd frontend && npm install && npm run dev                    # terminal 3: dashboard on http://127.0.0.1:5173
+```
+
+Open **http://127.0.0.1:5173**. The browser only calls same-origin `/api/...`, and the Vite dev server forwards it to the API, so no
+CORS is needed or enabled. If the API runs on another port: `AGENTTRACE_API_URL=http://127.0.0.1:8765 npm run dev` (loopback only; any other
+address makes the dev server refuse to start). The header shows whether the API and database are reachable; if not, it names the command to run.
+
+Frontend checks: `cd frontend && npm run check` (typecheck, lint, tests and the API-contract check; run them from PowerShell or WSL, because Vitest can fail under Git Bash on Windows, see `frontend/README.md`). CI runs the same checks plus a production build in its own `frontend` job. After any change to the API's
+routes or response models, run `npm run api:generate` and commit `frontend/openapi.json` and `frontend/src/api/schema.d.ts`: a Python test in
+the normal suite fails until you do. Details: [frontend/README.md](../frontend/README.md).
+
+## 8. Run the tests
 
 ```
 uv run pytest                                          # offline suite: no database, no network, no key
@@ -100,7 +120,7 @@ The PostgreSQL tests create and drop their own throwaway databases named `agentt
 they cannot touch `agenttrace_dev`. One test (`test_every_saved_live_run_imports_faithfully_and_idempotently`) is skipped where `runs/` is
 absent, as in CI.
 
-## 8. Stop Docker without deleting data
+## 9. Stop Docker without deleting data
 
 ```
 docker compose stop                   # stops the container; the data volume is kept
@@ -110,7 +130,7 @@ docker compose down                   # removes the container and network; the v
 
 Do **not** use `docker compose down -v`: `-v` deletes the data volume and everything imported. If you do, see the next section.
 
-## 9. Recover from a failed or lost import
+## 10. Recover from a failed or lost import
 
 - **An import fails (database down, wrong revision, crash).** The transaction rolls back, so nothing partial is stored, and the JSON files
   are untouched. Fix the cause (`docker compose up -d --wait`, `alembic upgrade head`) and run the same import command again. It is safe to
@@ -132,7 +152,9 @@ The API is a **local development tool**. Before it is reachable by anyone else, 
    shown, to whom, and log access.
 3. **A least-privilege, read-only database role.** The API already forces every request transaction to `READ ONLY` with a 10-second statement
    timeout, but it connects with the same role as the importer. Create a role with SELECT only and give the API that role.
-4. **TLS, rate limiting and request logging** in front of it, and no `/docs` CDN dependency (or serve those assets yourself).
+4. **TLS, rate limiting and request logging** in front of it, and no `/docs` CDN dependency (or serve those assets yourself). The dashboard
+   itself loads nothing from a CDN.
 5. No CORS is configured on purpose. Add a narrow allowlist only when a browser frontend needs it.
 
-Until then: keep it on `127.0.0.1`, and do not tunnel, forward or deploy it.
+The dashboard adds no protection of its own: it is a client of this unauthenticated API. Until the items above exist, keep both on
+`127.0.0.1`, and do not tunnel, forward, share a screen of trace evidence, or deploy either.

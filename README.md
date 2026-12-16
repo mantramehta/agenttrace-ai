@@ -7,8 +7,8 @@ the real backend state it left behind. It then compares two versions of the agen
 change really did.
 
 > **Status: active development.** The core engine, the ShopDesk demo, retrieval (RAG) with a groundedness judge,
-> and a PostgreSQL store with a read-only API are built, tested and verified with real model runs. A CI regression
-> workflow, a dashboard and a read-only public deployment are the next planned stages (see
+> and a PostgreSQL store with a read-only API are built, tested and verified with real model runs. The dashboard (M4,
+> foundation built), a CI regression gate (M5) and security and deployment work (M6) are the next planned stages (see
 > [Status and roadmap](#status-and-roadmap)). The API is for local use only: it has no authentication yet.
 
 ## The problem
@@ -87,10 +87,11 @@ customer message
 
 Python 3.12, Pydantic, the Anthropic Python SDK (the agent and the judge), Voyage AI for embeddings, NumPy for
 vector search, PostgreSQL 18 with SQLAlchemy 2, Psycopg 3 and Alembic, FastAPI with uvicorn (read-only API), `uv`
-for dependencies, pytest, Ruff, and GitHub Actions (offline checks plus a PostgreSQL job; no secrets, no paid
+for dependencies, pytest, Ruff, and GitHub Actions (offline checks, a PostgreSQL job and a frontend job; no secrets, no paid
 calls). There is no vector database: about 40 chunks only need exact cosine similarity. Run results are saved as
-JSON files, which stay the record, and can be imported into PostgreSQL and read through the API. There is no
-frontend yet.
+JSON files, which stay the record, and can be imported into PostgreSQL and read through the API. The dashboard
+foundation (React 19, TypeScript, Vite, Tailwind CSS; Vitest and ESLint for checks) lives in `frontend/`: routing, a
+typed API client and placeholder screens, local only.
 
 ## Getting started
 
@@ -147,7 +148,7 @@ uv run --env-file .env python -m agenttrace.api                                 
 
 ## Testing and evidence
 
-- **1490 offline tests and 136 PostgreSQL tests** pass locally (the PostgreSQL ones also run in a separate CI job), and GitHub Actions CI passed at the last pushed commit. New code was also
+- **1495 offline tests, 136 PostgreSQL tests and 138 frontend tests** pass locally (the PostgreSQL and frontend ones run in their own CI jobs), and GitHub Actions CI passed at the last pushed commit (before the frontend job existed). New code was also
   checked with mutation tests: deliberately introduced bugs that the tests must catch.
 - **Real runs, refund suite:** Claude Haiku 5.5, effort low, 7 cases with 3 trials each, for two prompt versions.
   Total cost was $0.0161, calculated from provider-reported token usage and not yet reconciled with the provider console.
@@ -207,11 +208,15 @@ runs, and a read-only API with filtering, run comparison and trace access. It is
 authentication, so it must not be exposed (see the runbook's security limitations). M3 is functionally complete
 for local development; it is not production-ready.
 
-Next, in order (planned, not built yet):
-1. A CI regression workflow that runs the comparison.
-2. A React dashboard for traces and version comparison.
-3. A read-only public deployment, which first needs authentication, authorization, a select-only database role
-   and controls over who can read detailed traces. No public endpoint will ever trigger paid model calls.
+The dashboard foundation (M4.1, the first step of M4) is also in place: a React and TypeScript app in `frontend/` with routing, a typed API client
+generated from the API's schema, and a connection and health indicator. It is local only, reaches the API through a Vite
+proxy (so no CORS), and its screens are placeholders so far. See [frontend/README.md](frontend/README.md).
+
+Next, in order (planned, not built yet; the order was changed on 2026-12-16, see the decision log in the architecture doc):
+1. **M4, the dashboard:** the real screens for runs, traces and version comparison (the foundation is built).
+2. **M5, a CI agent-regression gate** that runs the comparison and fails on regressions.
+3. **M6, security, deployment and demo readiness:** authentication, authorization, a select-only database role and controls
+   over who can read detailed traces, then a read-only public demo. No public endpoint will ever trigger paid model calls.
 
 Known limits:
 - The reply checks are keyword based.
@@ -222,7 +227,8 @@ Known limits:
 ## More detail
 
 - [Architecture](docs/architecture.md): components, boundaries, evaluation rules and design decisions.
-- [Developer runbook](docs/runbook.md): run PostgreSQL, the importer and the API locally, and recover from failures.
+- [Developer runbook](docs/runbook.md): run PostgreSQL, the importer, the API and the dashboard locally, and recover from failures.
+- [Frontend](frontend/README.md): the dashboard foundation, its typed API client, scripts and security posture.
 - [Progress log](docs/progress.md): every milestone with the commands run and the real output.
 
 ## License
