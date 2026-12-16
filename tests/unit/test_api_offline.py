@@ -5,6 +5,7 @@ database would answer 503: a 422 therefore also proves validation happened befor
 """
 
 import ast
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -322,3 +323,108 @@ def test_the_default_bind_is_loopback_and_cors_is_absent() -> None:
     assert 'default="127.0.0.1"' in source
     app_source = (ROOT / "src" / "agenttrace" / "api" / "app.py").read_text(encoding="utf-8")
     assert "CORSMiddleware" not in app_source and "allow_origins" not in app_source
+
+
+# --- resource safety, destructive code paths (M3.6) ---
+
+
+def test_503_is_logged_by_exception_type_only(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    assert client.get("/runs").status_code == 503
+    logged = caplog.text
+    assert "database error on /runs: OperationalError" in logged
+    for leaked in (SECRET, "nobody", "127.0.0.1", "nowhere"):  # password, user, host, database
+        assert leaked not in logged
+
+
+def test_the_request_guard_sets_read_only_and_a_statement_timeout() -> None:
+    from unittest.mock import MagicMock
+
+    from agenttrace.api import app as app_module
+
+    connection = MagicMock()
+    app_module._guard(connection)  # noqa: SLF001
+    statements = [c.args[0] for c in connection.exec_driver_sql.call_args_list]
+    assert statements == [
+        "SET TRANSACTION READ ONLY",
+        f"SET LOCAL statement_timeout = {app_module.STATEMENT_TIMEOUT_MS}",
+    ]  # the first statements of the transaction, in this order
+    assert 0 < app_module.STATEMENT_TIMEOUT_MS <= 60_000
+
+
+_DESTRUCTIVE_SQL = re.compile(
+    r"(?i)\b(DELETE\s+FROM|DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE|UPDATE\s+\w+\s+SET)\b"
+)
+_DESTRUCTIVE_CALLS = {"delete", "drop_table", "drop_all"}
+
+
+def destructive_findings(source: str) -> list[str]:
+    """Destructive SQL in real string literals, or delete/drop calls, in `source`.
+
+    Parsed with `ast`, so docstrings, comments and the module text around them are never
+    scanned: a sentence that merely mentions UPDATE is not a finding. It is a tripwire for
+    accidental additions, NOT a security control: it cannot see SQL assembled at run time, and
+    it says nothing about what the database would allow. The protection of the API is the
+    PostgreSQL READ ONLY transaction (tested separately); the importer, which is allowed to
+    write, is protected by its insert-only design, review, and the dev-database hash checks.
+    """
+    tree = ast.parse(source)
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+    found = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+            and _DESTRUCTIVE_SQL.search(node.value)
+        ):
+            found.append(f"line {node.lineno}: destructive SQL")
+        elif isinstance(node, ast.Attribute | ast.Name):
+            name = node.attr if isinstance(node, ast.Attribute) else node.id
+            if name in _DESTRUCTIVE_CALLS:
+                found.append(f"line {node.lineno}: {name}")
+    return found
+
+
+def test_the_destructive_code_tripwire_detects_real_uses_and_ignores_prose() -> None:
+    assert destructive_findings('def f(s):\n    s.execute("DELETE FROM runs")') == [
+        "line 2: destructive SQL"
+    ]
+    assert destructive_findings('x = text("""UPDATE runs SET a = 1""")')
+    assert destructive_findings("def f(s, o):\n    s.delete(o)") == ["line 2: delete"]
+    assert destructive_findings("op.drop_table('t')") == ["line 1: drop_table"]
+    harmless = (
+        '"""Module doc: never DELETE FROM or DROP TABLE anything; UPDATE x SET is refused."""\n'
+        "# DELETE FROM in a comment\n"
+        "def f():\n"
+        '    """TRUNCATE TABLE is mentioned here only."""\n'
+        '    return "UPDATE is a word, and so is DROP"\n'
+    )
+    assert destructive_findings(harmless) == []
+
+
+def test_no_destructive_code_is_present_in_the_api_or_importer() -> None:
+    """Supplementary tripwire (see `destructive_findings`); the read-only transaction is the
+    primary protection of the API, and migrations' downgrade is outside these packages."""
+    for package in ("api", "persistence"):
+        for path in (ROOT / "src" / "agenttrace" / package).glob("*.py"):
+            assert destructive_findings(path.read_text(encoding="utf-8")) == [], path.name
+
+
+def test_responses_are_bounded_by_design() -> None:
+    """List endpoints are capped; the only unbounded response is a single trial's own trace."""
+    from agenttrace.runner.models import MAX_TRIALS_PER_RUN
+
+    assert repo.MAX_LIMIT == 100 and repo.MAX_OFFSET == 10_000
+    assert MAX_TRIALS_PER_RUN <= 500  # a run detail lists at most this many trials

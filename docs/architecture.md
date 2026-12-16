@@ -542,7 +542,7 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 - **Migrations (M3.3, done):** Alembic, revision `7751e3481bb0`, described in §5.2. 
 - **Import (M3.4, done):** `agenttrace.persistence` copies one saved run directory into PostgreSQL in one transaction (§5.3). The JSON files stay
   authoritative. PostgreSQL concepts are explained in §5 as they are introduced.
-- **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet.
+- **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet. M3 closed in §5.5 (M3.6).
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
   PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow, using a
   secret API key, runs on demand (M4).
@@ -861,3 +861,39 @@ uv run --env-file .env python -m agenttrace.api --port 8765
 - Offset pagination, capped at 10,000; keyset pagination would be better for very large tables.
 - Spans are returned with their full input and output, the evidence this tool exists to show; a very large trace is returned whole.
 - `total` costs one COUNT per page.
+- Every request has a 10-second statement timeout and a 5-second connect timeout (M3.6).
+
+### 5.5 M3 closing: handoff for the dashboard and deployment (M3.6)
+
+M3 is **functionally complete for local development. It is not production-ready and must not be exposed**: it has no authentication, and its
+trace endpoints return sensitive evidence (below).
+
+**End to end** (all verified with the five real runs): saved JSON files → `read_run_directory` → `validate_run` → `map_run` → one transaction in
+`import_rows` → PostgreSQL → `repository` → FastAPI response. Each hop is checked by an independent test against the source files, and
+the database was compared field by field with the JSON.
+
+**Request safety, in one place.** Every request transaction runs `SET TRANSACTION READ ONLY` and `SET LOCAL statement_timeout = 10000` before
+any query (and so does `/health`). Failures are a fixed 503, logged by exception type only. The server binds to loopback, has no CORS and exposes
+only GET routes. The read-only transaction and the timeout apply to API request transactions only: the importer, the migrations and any other
+session see PostgreSQL's defaults (tested, including on pooled connections that just served API requests).
+
+**Protection layers, in order of strength.**
+1. **The API:** the PostgreSQL `READ ONLY` transaction. This is the control; PostgreSQL itself refuses a write (tested).
+2. **The importer** (which is allowed to write): its insert-only design, one transaction per run, and review. It runs only when a person
+   invokes it.
+3. **A static tripwire** (supplementary, not a security control): a test parses the `api` and `persistence` sources and fails if a real string
+   literal contains destructive SQL or code calls delete/drop. It ignores docstrings and comments, cannot see SQL built at run time, and proves
+   nothing about what the database would allow.
+4. **Evidence of what happened:** tests use their own throwaway databases and never write to the development database. A hash of every row
+   of `agenttrace_dev` was identical before and after the full test suites and the API scans.
+
+**Deployment prerequisites (none exists yet).**
+1. Authentication and authorization.
+2. Evidence-access controls and a decision on what a public dashboard may show. `GET /trials/{id}/trace` returns the full system prompt,
+   conversation, tool results, retrieved text and provider reasoning blocks.
+3. A least-privilege SELECT-only database role for the API.
+4. TLS, rate limiting and request logging.
+5. No dependency on the `/docs` CDN (self-host the assets or disable the page).
+6. A narrow CORS allowlist, only when a browser frontend needs it.
+
+The developer runbook is `docs/runbook.md`.

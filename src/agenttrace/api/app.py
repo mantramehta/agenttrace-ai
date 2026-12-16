@@ -15,6 +15,7 @@ Errors: 404 with a fixed message for a missing run or trial; 422 for invalid par
 is unreachable or fails. Driver messages, hosts and credentials are never returned.
 """
 
+import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
@@ -39,6 +40,10 @@ SLUG = r"^[a-z0-9][a-z0-9_.-]{0,63}$"
 SHA256 = r"^[0-9a-f]{64}$"
 MAX_TRIAL_ID = 2**63 - 1
 DB_UNAVAILABLE = "database unavailable"
+# A query that runs longer is cancelled by PostgreSQL (and answered with a 503), so one slow or
+# runaway request cannot hold a worker and a connection indefinitely. Applied per transaction.
+STATEMENT_TIMEOUT_MS = 10_000
+LOG = logging.getLogger("agenttrace.api")
 
 RunIdPath = Annotated[str, Path(pattern=RUN_ID)]
 TrialIdPath = Annotated[int, Path(ge=1, le=MAX_TRIAL_ID)]
@@ -46,8 +51,14 @@ Limit = Annotated[int, Query(ge=1, le=repo.MAX_LIMIT)]
 Offset = Annotated[int, Query(ge=0, le=repo.MAX_OFFSET)]
 
 
-def _read_only(session: Session, transaction: SessionTransaction, connection: Connection) -> None:
+def _guard(connection: Connection) -> None:
+    """First statements of every request transaction (and of /health): refuse writes, bound time."""
     connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+    connection.exec_driver_sql(f"SET LOCAL statement_timeout = {int(STATEMENT_TIMEOUT_MS)}")
+
+
+def _read_only(session: Session, transaction: SessionTransaction, connection: Connection) -> None:
+    _guard(connection)
 
 
 def get_session(request: Request) -> Iterator[Session]:
@@ -87,6 +98,8 @@ def create_app(database: Database | None = None) -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def _database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        # Operators get the exception TYPE only: driver text can carry hosts and user names.
+        LOG.warning("database error on %s: %s", request.url.path, type(exc).__name__)
         return JSONResponse(status_code=503, content={"detail": DB_UNAVAILABLE})
 
     def not_found(what: str) -> HTTPException:
@@ -98,7 +111,7 @@ def create_app(database: Database | None = None) -> FastAPI:
         database: Database = request.app.state.database
         try:
             with database.engine.connect() as conn:
-                conn.exec_driver_sql("SET TRANSACTION READ ONLY")  # like every request session
+                _guard(conn)  # read-only and time-bounded, like every request session
                 conn.execute(text("SELECT 1"))
                 current = MigrationContext.configure(conn).get_current_revision()
         except SQLAlchemyError:

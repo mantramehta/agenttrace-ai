@@ -6,9 +6,10 @@ AgentTrace runs a tool-using AI agent against a test suite, records every model 
 the real backend state it left behind. It then compares two versions of the agent so you can see what a prompt
 change really did.
 
-> **Status: active development.** The core engine, the ShopDesk demo, and retrieval (RAG) with a groundedness
-> judge are built, tested and verified with real model runs. A database and API, a dashboard and a read-only
-> public deployment are the next planned stages (see [Status and roadmap](#status-and-roadmap)).
+> **Status: active development.** The core engine, the ShopDesk demo, retrieval (RAG) with a groundedness judge,
+> and a PostgreSQL store with a read-only API are built, tested and verified with real model runs. A CI regression
+> workflow, a dashboard and a read-only public deployment are the next planned stages (see
+> [Status and roadmap](#status-and-roadmap)). The API is for local use only: it has no authentication yet.
 
 ## The problem
 
@@ -85,9 +86,11 @@ customer message
 ## Tech stack
 
 Python 3.12, Pydantic, the Anthropic Python SDK (the agent and the judge), Voyage AI for embeddings, NumPy for
-vector search, `uv` for dependencies, pytest, Ruff, and GitHub Actions (offline checks only). There is no vector
-database: about 40 chunks only need exact cosine similarity. Results are stored as JSON files. There is no
-database, web server or frontend yet.
+vector search, PostgreSQL 18 with SQLAlchemy 2, Psycopg 3 and Alembic, FastAPI with uvicorn (read-only API), `uv`
+for dependencies, pytest, Ruff, and GitHub Actions (offline checks plus a PostgreSQL job; no secrets, no paid
+calls). There is no vector database: about 40 chunks only need exact cosine similarity. Run results are saved as
+JSON files, which stay the record, and can be imported into PostgreSQL and read through the API. There is no
+frontend yet.
 
 ## Getting started
 
@@ -95,7 +98,7 @@ Needs [uv](https://docs.astral.sh/uv/). Everything in this block is free: no API
 
 ```bash
 uv sync                                        # install
-uv run pytest                                  # 1311 offline tests
+uv run pytest                                  # offline tests (no database, no network, no key)
 uv run ruff check . && uv run ruff format --check .
 uv run python -m shopdesk.evaluation.cli       # scripted self-check of the harness: 7 cases, no model called
 ```
@@ -133,9 +136,18 @@ AI key (`VOYAGE_API_KEY`), and its plan splits one cap into separate agent, judg
 The cap is an application budget, not a billing guarantee, so also set a spend limit in your provider console.
 Live results go to `runs/live/` (gitignored).
 
+**Database and API (optional, local).** Saved runs can be imported into a local PostgreSQL and browsed through a
+read-only API. The step-by-step commands are in the [developer runbook](docs/runbook.md). In short:
+
+```bash
+docker compose up -d --wait && uv run --env-file .env alembic upgrade head
+uv run --env-file .env python -m agenttrace.persistence.cli runs/live/<run_id>   # import one saved run
+uv run --env-file .env python -m agenttrace.api                                  # http://127.0.0.1:8000/docs
+```
+
 ## Testing and evidence
 
-- **1311 offline tests** pass at the latest verified commit, and GitHub Actions CI passes on it. New code was also
+- **1490 offline tests and 136 PostgreSQL tests** pass locally (the PostgreSQL ones also run in a separate CI job), and GitHub Actions CI passed at the last pushed commit. New code was also
   checked with mutation tests: deliberately introduced bugs that the tests must catch.
 - **Real runs, refund suite:** Claude Haiku 5.5, effort low, 7 cases with 3 trials each, for two prompt versions.
   Total cost was $0.0161, calculated from provider-reported token usage and not yet reconciled with the provider console.
@@ -190,11 +202,16 @@ This project is under active development. The foundation is built and verified: 
 agent loop, evaluation engine, runner, redaction and storage, the cost-capped live path, offline run comparison,
 and now retrieval with citation checks and a groundedness judge (the work that produced agent version v3).
 
+Also built and verified (milestone M3): PostgreSQL storage with migrations, a transactional importer for saved
+runs, and a read-only API with filtering, run comparison and trace access. It is local only and has no
+authentication, so it must not be exposed (see the runbook's security limitations). M3 is functionally complete
+for local development; it is not production-ready.
+
 Next, in order (planned, not built yet):
-1. PostgreSQL storage and a read-only API.
-2. A CI regression workflow that runs the comparison.
-3. A React dashboard for traces and version comparison.
-4. A read-only public deployment. No public endpoint will ever trigger paid model calls.
+1. A CI regression workflow that runs the comparison.
+2. A React dashboard for traces and version comparison.
+3. A read-only public deployment, which first needs authentication, authorization, a select-only database role
+   and controls over who can read detailed traces. No public endpoint will ever trigger paid model calls.
 
 Known limits:
 - The reply checks are keyword based.
@@ -205,6 +222,7 @@ Known limits:
 ## More detail
 
 - [Architecture](docs/architecture.md): components, boundaries, evaluation rules and design decisions.
+- [Developer runbook](docs/runbook.md): run PostgreSQL, the importer and the API locally, and recover from failures.
 - [Progress log](docs/progress.md): every milestone with the commands run and the real output.
 
 ## License

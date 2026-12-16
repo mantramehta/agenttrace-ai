@@ -29,10 +29,97 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.3 | Alembic migrations, drift guard, PostgreSQL job in CI | done; dev database migrated to `7751e3481bb0` | 2026-12-16 | [M3.3 log](#m33--alembic-migrations-and-postgresql-in-ci) |
 | M3.4 | Transactional import of saved runs into PostgreSQL | done | 2026-12-16 | [M3.4 log](#m34--importing-saved-runs-into-postgresql) |
 | M3.5 | Read-only query layer and FastAPI app | done | 2026-12-16 | [M3.5 log](#m35--read-only-api) |
-| M3.6+ | (next) | not started | | |
+| M3.6 | Final backend hardening and handoff (runbook, timeout, tests) | done. **M3 is functionally complete for local development; it is not production-ready (no authentication).** | 2026-12-16 | [M3.6 log](#m36--final-backend-hardening-and-handoff) |
 | M4 | Live regression workflow | not started | | |
 | M5 | Dashboard | not started | | |
 | M6 | Read-only deployment + docs | not started | | |
+
+## M3.6 — Final backend hardening and handoff
+
+**Scope:** verification, genuine gaps and documentation only. No feature, no schema change, no migration, no change to M1/M2 semantics, no
+authentication, no deployment.
+
+**Built / changed:**
+- `src/agenttrace/api/app.py`: every request transaction (and `/health`) now starts with `SET TRANSACTION READ ONLY` followed by
+  `SET LOCAL statement_timeout = 10000`. The 503 handler logs the exception **type** only.
+- Tests: 5 offline tests in `test_api_offline.py` (now 56) and 5 PostgreSQL tests in `test_api_postgres.py` (now 39). The last one proves the
+  timeout and the read-only flag apply to API request transactions only.
+- `docs/runbook.md` (new), `README.md` (status, stack, database and API section), architecture §5.5 and this log.
+
+**Real gaps found by inspection and fixed:**
+1. **No statement timeout.** A slow or runaway query could hold a worker and a connection indefinitely. Requests now have a 10-second limit,
+   enforced by PostgreSQL. A test cancels a 5-second `pg_sleep` after 200 ms and checks for the fixed 503, with a log line holding no
+   driver text.
+2. **Silent 503.** The handler returned the fixed message but logged nothing, so an operator could not tell a timeout from an outage. It now
+   logs `database error on <path>: <ExceptionType>`. A test proves the log holds no password, user, host or database name.
+3. **No automatic check that the API and importer contain no destructive code.** A static tripwire test now parses their sources and
+   fails if a real string literal holds DELETE, DROP, TRUNCATE or UPDATE SQL, or code calls delete or drop. It is **supplementary, not a
+   security control**: it ignores docstrings and comments (its own self-test shows this), cannot see SQL built at run time, and says nothing
+   about what the database allows. The primary protection of the API is the PostgreSQL READ ONLY transaction. The importer's protection is
+   its insert-only design, review and the dev-database hash checks. Only the migrations' `downgrade()` drops tables.
+4. **Untested paths:** a database stamped with an unknown revision, and the data routes on an unmigrated database. Both are now tested
+   (the importer refuses, `/health` reports `schema_mismatch`, the data routes answer a fixed 503 without naming a table). One end-to-end
+   test follows a RAG run from the JSON files through validation, import, PostgreSQL, the repository and HTTP, and compares the
+   responses with the source JSON itself.
+
+**Verified without a code change:**
+- **Path, on the real data.** The independent comparison of JSON against the database found no differences (5 runs, 45 trials, 47 traces,
+  236 spans, 364 assertions, 2 judge results, costs, NULLs, version hashes). The HTTP responses match too (243 requests over all 45 trials). The 243-request scan was run on the final code (read-only guard and timeout
+  active), against the five unchanged saved runs: before and after it, the SHA-256 over all 64 files of `runs/` and the hash of every row in
+  all eight tables (`c1dd13e7…`) were identical to the snapshots taken before M3.6 began.
+- **Evaluation semantics.** The first v3 RAG run stays FAIL with 0 critical violations (a failed non-critical `groundedness` assertion), the
+  second stays PASS, and comparisons use the existing validated logic. No cost difference is invented: it is null when either total is inexact.
+- **Leak scan.** A read-only scan of all 243 responses for the database password, `sk-ant` keys, bearer tokens, JWTs, AWS keys, private keys,
+  e-mail addresses, `AGENTTRACE_DB`, connection strings and `authorization` found **0 hits**.
+- **Server log:** after the final smoke test, the log has 31 lines, no password, no connection string and no traceback.
+- **Sizes and speed on real data:** the largest response is 41.6 KiB (a 10-span RAG trace) and the slowest request took 41 ms.
+  The largest trace has 8 agent spans.
+- **Information disclosure.** Spans expose, in full, the agent's system prompt, the whole conversation, tool arguments and results, the
+  retrieved policy text, model output, and the provider's opaque reasoning blocks with their `signature` values. None is a credential and none
+  matched a secret pattern. The demo data is fictional (customers such as "Avery Example"). But for real customer evaluations this is exactly
+  the sensitive evidence that needs authentication, authorization and access logging. It is documented as a deployment prerequisite, and
+  nothing was removed from the evidence.
+- **Dev database safety:** after the whole PostgreSQL suite and the smoke test, the hash of every row in all eight tables of
+  `agenttrace_dev` was identical to before (`c1dd13e7…`), 0 throwaway databases and 0 test schemas remained, and `runs/` was byte-identical.
+
+**Evidence (2026-12-16, local, PostgreSQL 18.7):**
+
+```
+$ uv run pytest -q                                  -> 1490 passed, 136 deselected   (1485 + 5 new)
+$ uv run --env-file .env pytest -m postgres -q      -> 136 passed, 1490 deselected   (131 + 5 new; no skips)
+$ uv run --env-file .env alembic current / check    -> 7751e3481bb0 (head) / No new upgrade operations detected.
+  (the catalog drift test is part of the postgres run above)
+$ uv run ruff check . / ruff format --check .       -> All checks passed! / 172 files already formatted
+$ uv lock --check                                   -> Resolved 41 packages
+$ uvx pyright --pythonpath .venv/Scripts/python.exe src/agenttrace/api src/agenttrace/persistence src/agenttrace/db \
+      tests/unit/test_api_offline.py tests/unit/test_api_postgres.py     -> 0 errors, 0 warnings, 0 informations
+```
+
+**Query and resource review (inspection plus tests):**
+- **Pagination and bounds.** `limit` is 1-100, `offset` is at most 10,000, and every list sort ends in a unique key. A run detail lists at most
+  500 trials (the runner's own cap). The only unbounded response is a single trial's own trace.
+- **N+1.** Statement counts are fixed and tested: runs 2, a trace 3, a comparison at most 12, the same for a 2-trial run and a 6-trial run.
+- **Indexes.** Each query is served by an existing key: trials by `(run_id, case_id, trial_index)`, traces by `(trial_id, role)`, spans by
+  `(trace_id, seq)`, assertions by primary key, runs by primary key and `(suite_id, started_at DESC)`. The unfiltered `/runs` list sorts the
+  run table, which is tiny; no index was added speculatively.
+- **Memory.** The largest real response is 41.6 KiB. No caching, keyset pagination or streaming was added.
+- **Errors.** Unreachable, timed-out or failing databases give the fixed 503. The connection timeout is 5 s, and the statement timeout is 10 s.
+
+**What is complete (M3):**
+- **Foundation:** PostgreSQL 18 in Docker, SQLAlchemy 2 and Psycopg 3 access with secret-safe settings.
+- **Schema and migrations:** eight ORM tables with database-enforced integrity, one Alembic revision, and two drift guards in CI.
+- **Import and read API:** a transactional, idempotent, concurrency-safe importer, and a read-only API with ten GET routes.
+- **Evidence and runbook:** five real runs persisted, and a developer runbook.
+
+**What is still missing:**
+- **Before deployment:** authentication, authorization, evidence-access controls and a SELECT-only database role (runbook, security limitations).
+- **Still local-only:** the `/docs` page loads from a CDN, there is no TLS or rate limiting, and the API is not deployed.
+- **Later milestones:** the live CI regression workflow (M4), the dashboard (M5) and the read-only deployment (M6).
+
+**What the dashboard can safely build on:** the ten routes in §5.4. The `/runs` list and the run, case and trial endpoints return bounded, typed
+JSON with exact decimal strings and explicit nulls. Verdicts, flags and findings always come from the deterministic assertions. Judge fields are
+advisory and clearly labeled. Agent and judge traces are separate objects. `/comparisons` carries the caveat text to show next to any
+difference. It must not assume any other origin may call the API (no CORS), anything beyond local use, or that trace content is safe to show publicly.
 
 ## M3.5 — Read-only API
 

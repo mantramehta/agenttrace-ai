@@ -5,9 +5,13 @@ SYNTHETIC runs imported with the M3.4 importer: PASS, FAIL and INCONCLUSIVE runs
 and a RAG run of another. Never the development database; the real runs are not needed.
 """
 
+import json
+import time
 import uuid
 from collections.abc import Generator, Iterator
 from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -21,7 +25,13 @@ from test_db_migrations import alembic, assert_disposable, db  # noqa: F401  (fi
 from agenttrace.api import create_app
 from agenttrace.api.app import get_session
 from agenttrace.db import Database, DatabaseSettings
-from agenttrace.persistence import import_rows, map_run, read_run_directory, validate_run
+from agenttrace.persistence import (
+    SchemaNotCurrent,
+    import_rows,
+    map_run,
+    read_run_directory,
+    validate_run,
+)
 
 pytestmark = pytest.mark.postgres
 
@@ -310,7 +320,7 @@ def _statements(database: Database, client: TestClient, url: str) -> int:
     seen: list[str] = []
 
     def count(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
-        if not statement.startswith("SET TRANSACTION"):
+        if not statement.startswith(("SET TRANSACTION", "SET LOCAL statement_timeout")):
             seen.append(statement)
 
     event.listen(database.engine, "before_cursor_execute", count)
@@ -423,3 +433,163 @@ def test_an_unmigrated_database_is_reported_by_health(db: Database) -> None:  # 
     with TestClient(create_app(db)) as client:
         response = client.get("/health")
     assert response.status_code == 503 and response.json()["status"] == "schema_mismatch"
+
+
+# --- resource safety, wrong revisions, end to end (M3.6) ---
+
+
+def test_a_slow_query_is_cancelled_and_answered_with_503(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agenttrace.api import app as app_module
+    from agenttrace.api import repository
+
+    monkeypatch.setattr(app_module, "STATEMENT_TIMEOUT_MS", 200)
+
+    def slow(session: Session, run_id: str) -> None:
+        session.execute(text("SELECT pg_sleep(5)"))
+
+    monkeypatch.setattr(repository, "get_run", slow)
+    caplog.set_level("DEBUG")
+    started = time.perf_counter()
+    response = client.get(f"/runs/{PASS_RUN}")
+    assert time.perf_counter() - started < 3  # cancelled by PostgreSQL, not after 5 s
+    assert response.status_code == 503 and response.json() == {"detail": "database unavailable"}
+    assert "database error on" in caplog.text and "canceling statement" not in caplog.text
+
+
+def test_wrong_schema_revisions_fail_safely(db: Database, tmp_path: Path) -> None:  # noqa: F811
+    """A database stamped with a revision this code does not know: the importer refuses to
+    write, /health reports it, and the data routes answer with the fixed 503 (never a
+    driver message)."""
+    alembic(db, command.upgrade, "head")
+    with db.engine.begin() as conn:
+        conn.execute(text("UPDATE alembic_version SET version_num = 'deadbeef0000'"))
+    rows = map_run(validate_run(read_run_directory(build_run(tmp_path, Spec()))))
+    with pytest.raises(SchemaNotCurrent, match="deadbeef0000"):
+        import_rows(db, rows)
+    with db.engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM evaluation_runs")).scalar_one() == 0
+    with TestClient(create_app(db)) as c:
+        health = c.get("/health")
+        assert health.status_code == 503 and health.json()["status"] == "schema_mismatch"
+        assert health.json()["schema_revision"] == "deadbeef0000"
+
+
+def test_data_routes_on_an_empty_unmigrated_database_are_a_fixed_503(db: Database) -> None:  # noqa: F811
+    with TestClient(create_app(db)) as c:
+        for url in ("/runs", "/versions", f"/runs/{PASS_RUN}"):
+            response = c.get(url)
+            assert response.status_code == 503 and response.json() == {
+                "detail": "database unavailable"
+            }
+            assert "evaluation_runs" not in response.text and "relation" not in response.text
+
+
+def test_end_to_end_saved_json_to_http_matches_the_source(
+    database: Database, client: TestClient, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """The whole path for one RAG run: files written by the real writers -> validation ->
+    import -> PostgreSQL -> repository -> HTTP, compared with the source JSON itself."""
+    run_dir = next(tmp_path_factory.getbasetemp().rglob(RAG_RUN))
+    result = json.loads(next(run_dir.glob("provider_run-*.json")).read_text(encoding="utf-8"))
+    cost = json.loads((run_dir / "cost.json").read_text(encoding="utf-8"))
+    judge_cost = json.loads((run_dir / "judge_cost.json").read_text(encoding="utf-8"))
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    detail = ok(client, f"/runs/{RAG_RUN}")
+    assert (detail["run_id"], detail["status"], detail["verdict"]) == (
+        result["run_id"], result["status"], result["verdict"],
+    )  # fmt: skip
+    assert detail["version"]["config_sha256"] == manifest["plan"]["config_sha256"]
+    assert detail["critical_violations"] == result["critical_violations"]
+    assert detail["cost"]["agent_known_usd"] == cost["known_usd"]  # exact strings
+    assert detail["cost"]["judge_known_usd"] == judge_cost["known_usd"]
+    assert [(t["case_id"], t["trial_index"]) for t in detail["trial_list"]] == [
+        (t["case_id"], t["trial_index"]) for t in result["trials"]
+    ]
+    for source in result["trials"]:
+        row = next(
+            t for t in detail["trial_list"]
+            if (t["case_id"], t["trial_index"]) == (source["case_id"], source["trial_index"])
+        )  # fmt: skip
+        assert (row["outcome"], row["critical_violation"], row["proven_failure"]) == (
+            source["outcome"], source["critical_violation"], source["proven_failure"],
+        )  # fmt: skip
+        key = f"{source['case_id']}--t{source['trial_index']}"
+        trace_path = run_dir / "trials" / f"{key}.json"
+        if not trace_path.exists():  # refused at setup: no record, so no trace, assertions or judge
+            assert row["finding"] is None and row["agent_cost_usd"] == "0"
+            assert ok(client, f"/trials/{row['trial_id']}/trace") == {
+                "trial_id": row["trial_id"], "agent": None, "judge": None,
+            }  # fmt: skip
+            continue
+        record = json.loads(trace_path.read_text(encoding="utf-8"))
+        priced = [Decimal(c["cost"]["usd"]) for c in record["calls"] if c["cost"]["usd"]]
+        unknown = len(priced) != len(record["calls"])
+        assert (row["agent_cost_usd"] is None) == unknown  # null only if some call was unpriced
+        if not unknown:
+            assert Decimal(row["agent_cost_usd"]) == sum(priced, Decimal(0))
+        traces = ok(client, f"/trials/{row['trial_id']}/trace")
+        assert traces["agent"]["trace_id"] == record["trace"]["trace_id"]
+        assert [s["span_id"] for s in traces["agent"]["spans"]] == [
+            s["span_id"] for s in record["trace"]["spans"]
+        ]
+        assert [s["parent_span_id"] for s in traces["agent"]["spans"]] == [
+            s["parent_span_id"] for s in record["trace"]["spans"]
+        ]
+        assert (traces["judge"] is None) == (record.get("judge_trace") is None)
+        if traces["judge"]:
+            assert traces["judge"]["trace_id"] == record["judge_trace"]["trace_id"]
+            assert traces["judge"]["trace_id"] != traces["agent"]["trace_id"]
+        assertions = ok(client, f"/trials/{row['trial_id']}/assertions")["assertions"]
+        assert [
+            (a["assertion_id"], a["kind"], a["critical"], a["outcome"], a["evidence"])
+            for a in assertions
+        ] == [
+            (a["assertion_id"], a["kind"], a["critical"], a["outcome"],
+             [e for e in a["evidence"]])
+            for a in source["evaluation"]["results"]
+        ]  # fmt: skip
+        judged = ok(client, f"/trials/{row['trial_id']}/judge")
+        assert judged["trial_outcome"] == source["outcome"]  # never derived from the judge
+        assert (len(judged["results"]) == 1) == (record.get("groundedness") is not None)
+
+
+def test_the_request_guard_applies_only_to_api_transactions(
+    database: Database, client: TestClient
+) -> None:
+    """The read-only flag and the 10 s timeout belong to API request transactions alone: a
+    session or connection used the way the importer, the migrations or any other code uses
+    them (even on the same pooled connections) sees PostgreSQL's defaults."""
+    from agenttrace.api import app as app_module
+
+    def settings(session: Session) -> tuple[str, str]:
+        return (
+            session.execute(text("SHOW transaction_read_only")).scalar_one(),
+            session.execute(text("SHOW statement_timeout")).scalar_one(),
+        )
+
+    for url in ("/runs", "/health", "/versions"):  # warm the pool with guarded transactions
+        client.get(url)
+    with database.session() as plain:  # exactly how the importer opens its transaction
+        assert settings(plain) == ("off", "0")
+        plain.rollback()
+    with database.engine.connect() as conn:  # and how Alembic's env.py uses a connection
+        assert conn.execute(text("SHOW transaction_read_only")).scalar_one() == "off"
+        assert conn.execute(text("SHOW statement_timeout")).scalar_one() == "0"
+    request_session = cast(
+        Generator[Session],
+        get_session(  # an API request session, for contrast
+            type(
+                "R",
+                (),
+                {"app": type("A", (), {"state": type("S", (), {"database": database})()})()},
+            )()  # type: ignore[arg-type]
+        ),
+    )
+    session = next(request_session)
+    try:
+        assert settings(session) == ("on", f"{app_module.STATEMENT_TIMEOUT_MS // 1000}s")
+    finally:
+        request_session.close()
