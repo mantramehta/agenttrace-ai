@@ -10,7 +10,7 @@ type ApiState<T> =
  * Load one resource. `key` identifies the request (change it to load something else); `retry`
  * loads it again. Loading is DERIVED (the stored result belongs to another request), so the hook
  * never sets state synchronously inside an effect. A request that is superseded or unmounted is
- * aborted and its late answer ignored.
+ * aborted AND marked superseded, so even an answer that arrives late cannot write.
  */
 export function useApi<T>(key: string, load: (signal: AbortSignal) => Promise<T>) {
   const [attempt, setAttempt] = useState(0);
@@ -23,15 +23,24 @@ export function useApi<T>(key: string, load: (signal: AbortSignal) => Promise<T>
   const id = `${key}#${attempt}`;
   useEffect(() => {
     const controller = new AbortController();
+    // `superseded` is set by the cleanup, which runs as soon as a newer request (or an unmount) replaces
+    // this one. Aborting alone is not enough: an answer that has already arrived would still be written,
+    // and it would overwrite the newer request's result.
+    let superseded = false;
     loadRef
       .current(controller.signal)
       .then(
-        (data) => setResult({ id, state: { status: "ready", data } }),
+        (data) => {
+          if (!superseded) setResult({ id, state: { status: "ready", data } });
+        },
         (error: unknown) => {
-          if (!isAbort(error)) setResult({ id, state: { status: "error", error: toApiError(error) } });
+          if (!superseded && !isAbort(error)) setResult({ id, state: { status: "error", error: toApiError(error) } });
         },
       );
-    return () => controller.abort();
+    return () => {
+      superseded = true;
+      controller.abort();
+    };
   }, [id]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);

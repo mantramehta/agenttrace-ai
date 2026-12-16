@@ -210,10 +210,10 @@ for local development; it is not production-ready.
 
 The dashboard foundation (M4.1, the first step of M4) is also in place: a React and TypeScript app in `frontend/` with routing, a typed API client
 generated from the API's schema, and a connection and health indicator. It is local only, reaches the API through a Vite
-proxy (so no CORS), and its screens are placeholders so far. See [frontend/README.md](frontend/README.md).
+proxy (so no CORS). M4.2 adds the real runs list (filters, sorting, pagination kept in the URL), run details and trial evidence screens; trace inspection and comparisons are still to come. See [frontend/README.md](frontend/README.md).
 
 Next, in order (planned, not built yet; the order was changed on 2026-12-16, see the decision log in the architecture doc):
-1. **M4, the dashboard:** the real screens for runs, traces and version comparison (the foundation is built).
+1. **M4, the dashboard:** runs, run details and trial evidence are built (M4.1, M4.2); the trace inspector with the advisory judge panel (M4.3) and version comparison (M4.4) are next.
 2. **M5, a CI agent-regression gate** that runs the comparison and fails on regressions.
 3. **M6, security, deployment and demo readiness:** authentication, authorization, a select-only database role and controls
    over who can read detailed traces, then a read-only public demo. No public endpoint will ever trigger paid model calls.

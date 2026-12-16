@@ -1,4 +1,4 @@
-type ResultKind = "pass" | "fail" | "inconclusive" | "error" | "neutral";
+export type ResultKind = "pass" | "fail" | "inconclusive" | "error" | "neutral";
 
 /**
  * Map the API's two vocabularies onto the four result states. Run verdicts are PASS, FAIL and
@@ -14,6 +14,7 @@ export function resultKind(value: string | null | undefined): ResultKind {
     case "failed":
       return "fail";
     case "inconclusive":
+    case "insufficient_evidence": // an assertion that lacked the evidence to decide
       return "inconclusive";
     case "error":
     case "errored":
@@ -36,14 +37,21 @@ const GLYPH: Record<ResultKind, React.ReactNode> = {
   neutral: <path d="M2 5h6" stroke="currentColor" strokeWidth="1.6" />,
 };
 
+/** The glyph of a result state. Decorative: the state is always also written out. */
+export function ResultGlyph({ kind, className = "size-2.5 shrink-0" }: { kind: ResultKind; className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 10 10" className={className}>
+      {GLYPH[kind]}
+    </svg>
+  );
+}
+
 /** The result state as text, hue, glyph and pattern: never colour alone. */
-export function VerdictChip({ value, label }: { value: string | null | undefined; label?: string }) {
+export function VerdictChip({ value, label }: { value: string | null | undefined; label?: string | undefined }) {
   const kind = resultKind(value);
   return (
     <span className={`chip chip-${kind}`} data-result={kind}>
-      <svg aria-hidden="true" viewBox="0 0 10 10" className="size-2.5 shrink-0">
-        {GLYPH[kind]}
-      </svg>
+      <ResultGlyph kind={kind} />
       {label ?? value ?? "unknown"}
     </span>
   );

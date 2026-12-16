@@ -1,4 +1,4 @@
-# AgentTrace frontend (M4.1: foundation)
+# AgentTrace frontend (M4.2: runs, run details, trial evidence)
 
 React + TypeScript + Vite + Tailwind CSS. It reads the **read-only** AgentTrace API and nothing else.
 
@@ -63,14 +63,46 @@ deprecated).
 
 ## Routes
 
-| Path | Screen (M4.1) |
+| Path | Screen |
 |---|---|
 | `/` | redirects to `/runs` |
-| `/runs` | Runs dashboard: placeholder with a live run count |
-| `/runs/:runId` | Run details: placeholder with a one-line summary (invalid ids make no request) |
-| `/trials/:trialId` | Trial details: placeholder with a one-line summary |
-| `/comparisons?baseline=&candidate=` | Comparisons: placeholder |
+| `/runs` | **Runs:** filterable, sortable, paginated table of stored evaluation runs |
+| `/runs/:runId` | **Run details:** verdict, cost, identity, trials needing attention, every case and trial (invalid ids make no request) |
+| `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order |
+| `/comparisons?baseline=&candidate=` | Comparisons: placeholder (M4.4) |
 | anything else | not-found page |
+
+Not built yet: span-level trace inspection and the advisory judge panel (M4.3), version comparison (M4.4). The trial page says so where they will go.
+
+### Runs page and its URL
+
+All list state lives in the address, so a list can be bookmarked, and the browser's back and forward buttons restore it exactly.
+
+| Parameter | Meaning | Notes |
+|---|---|---|
+| `verdict` | `PASS`, `FAIL`, `INCONCLUSIVE`, `ERROR` | segmented buttons |
+| `status` | run status | select |
+| `suite` | suite id | **text input** (applied on Enter or leaving the field, validated inline); there is no suite dropdown because the API has no suite list yet |
+| `config` | exact configuration hash | dropdown when the version list is complete, otherwise `version` name text input |
+| `from`, `to` | `YYYY-MM-DD`, **UTC**, both days inclusive | `to` maps to the API's exclusive `started_to` (next day) |
+| `sort` | one of the API's seven sorts | clicking a column header cycles it; `aria-sort` is set |
+| `size` | `20`, `50`, `100` | rows per page |
+| `page` | 1-based | reset to 1 whenever any filter, sort or size changes |
+
+Defaults are omitted from the address. Invalid values are ignored, applied options still work, and a notice names what was ignored. A page past the end says so and
+offers "Go to the last page" (the API caps `offset` at 10,000, so deeper pages are refused rather than requested). A request that is superseded (a newer filter, a
+page change) is aborted and its late response is discarded, so an old answer can never replace a newer one.
+
+### Reading evidence
+
+- **Times are UTC everywhere** and labelled (`Started (UTC)`, `UTC` suffixes on the detail pages).
+- **Costs keep the backend's meaning.** An exact amount is shown as `$x`. A partial one reads "at least $known, at most $upper". Embedding cost is only ever an upper
+  bound and reads "at most $x" with a note that it is not spending. Unknown reads "not recorded". Agent, judge and embedding amounts are listed separately and never added
+  together or rounded. Known zero (`$0`) and unknown are different things.
+- **Failures come first.** FAIL rows carry a red edge; run details list "Trials needing attention" (including errored trials, which are labelled as harness problems, not
+  failures) and open only the cases that need a look; the trial page has a "What did not pass" summary with jump links.
+- **Assertions keep the order the evaluator recorded them**, numbered, with the critical ones marked. Their `expected` and `actual` values are not put in the page until
+  you open them, and are clipped at 4,000 characters; evidence references show only a kind and an id.
 
 ## Design system
 

@@ -11,8 +11,10 @@ type Schemas = components["schemas"];
 
 export type Health = Schemas["Health"];
 export type RunPage = Schemas["RunPage"];
+export type RunSummary = Schemas["RunSummary"];
 export type RunDetail = Schemas["RunDetail"];
 export type RunCases = Schemas["RunCases"];
+export type TrialSummary = Schemas["TrialSummary"];
 export type TrialDetail = Schemas["TrialDetail"];
 export type TrialTraces = Schemas["TrialTraces"];
 export type TrialAssertions = Schemas["TrialAssertions"];

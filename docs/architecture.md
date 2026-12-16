@@ -101,7 +101,7 @@ changes a deterministic result (section 3.10).
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
-| React dashboard | Traces, ledger and version comparison in a browser | Foundation built (M4.1); screens planned (M4) |
+| React dashboard | Traces, ledger and version comparison in a browser | Foundation (M4.1) and runs, run and trial screens (M4.2) built; trace inspector and comparisons planned |
 | CI agent-regression gate | Run and compare on demand, fail on regressions | Planned (M5) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
@@ -953,3 +953,28 @@ The existing `checks` and `postgres` jobs are unchanged.
 **Known limits.** No production build is served by anything (preview only), the frontend CI job has not yet run on GitHub (it is verified locally and with `actionlint`), no runtime validation of API
 responses (the types are compile-time and guarded by the contract check), and no authentication. Under Git Bash on the Windows development machine Vitest sometimes fails every file; use PowerShell or WSL
 (`frontend/README.md`). Details: `frontend/README.md`.
+
+
+### 5.7 Runs, run details and trial evidence (M4.2)
+
+**What.** The three evidence screens over the existing read-only API: a runs list, a run page and a trial page. No backend code, schema or dependency changed.
+
+**State lives in the URL.** `src/runsQuery.ts` parses the address into a validated view (verdict, status, suite, config hash, version name, UTC day range, sort, page size, page),
+serializes it back with defaults omitted, and maps it to the API query. Any change to a filter, sort or page size resets the page to 1 in the same navigation, so filters, sorting and
+paging compose, and back and forward restore the exact earlier view. Invalid values are dropped and reported rather than sent. The UTC `to` day is inclusive in the UI and becomes the next
+day's exclusive `started_to`, because that is the contract the API has.
+
+**Stale requests.** `useApi` marks an effect superseded in its cleanup and ignores that effect's late response, in addition to aborting the fetch. A test that resolves an older request after a newer
+one caught the earlier version of the hook letting the old answer win.
+
+**Filters that do not lie.** Suite is a text input because a dropdown built from the paginated, filtered run list would be incomplete; a `GET /suites` route is deferred. The version dropdown is
+offered only when `/versions` is complete (not truncated); otherwise a text field is used.
+
+**Cost semantics are preserved, not simplified** (`src/format.ts`). Exact amounts, partial amounts (known lower bound and upper bound), embedding upper bounds, known zero and unknown are separate
+cases; parts are never summed or rounded, and an upper bound is never presented as spending.
+
+**Evidence presentation.** Assertions are rendered in the API's recorded order with stable anchors (`#assertion-N`). A summary lists what did not pass and links to it without reordering. `expected` and
+`actual` values are mounted only after the user opens them (they come from stored traces and may be sensitive), are clipped, and are never searched or indexed. Evidence references show kind and id only.
+Errored trials are explained as harness problems, never as agent failures; deterministic outcomes are shown as decisive and the judge is not given authority in the UI.
+
+**Limits.** The table scrolls inside its panel below about 1280 px; filters take two rows at 1440 px; no suite dropdown; no span inspector, judge panel or comparison yet (M4.3, M4.4).

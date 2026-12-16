@@ -30,7 +30,9 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.4 | Transactional import of saved runs into PostgreSQL | done | 2026-12-16 | [M3.4 log](#m34--importing-saved-runs-into-postgresql) |
 | M3.5 | Read-only query layer and FastAPI app | done | 2026-12-16 | [M3.5 log](#m35--read-only-api) |
 | M3.6 | Final backend hardening and handoff (runbook, timeout, tests) | done. **M3 is functionally complete for local development; it is not production-ready (no authentication).** | 2026-12-16 | [M3.6 log](#m36--final-backend-hardening-and-handoff) |
-| M4 | React/TypeScript dashboard | in progress: M4.1 (foundation, design, CI job) done locally, not committed; the real screens are not built | 2026-12-16 | [M4.1 log](#m41--frontend-foundation) |
+| M4.1 | Dashboard foundation (React, TypeScript, Vite, Tailwind, CI job) | done, committed (`a2382a0`), CI green | 2026-12-16 | [M4.1 log](#m41--frontend-foundation) |
+| M4.2 | Runs list, run details, trial evidence | implemented and verified locally; **awaiting owner review, not staged or committed** | 2026-12-16 | [M4.2 log](#m42--runs-run-details-and-trial-evidence) |
+| M4.3, M4.4 | Trace inspector and advisory judge panel; version comparisons | not started | | |
 | M5 | CI agent-regression gate | not started | | |
 | M6 | Security, deployment and demo readiness | not started | | |
 
@@ -38,6 +40,32 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M4.2 — Runs, run details and trial evidence
+
+**Scope:** the runs list with URL-based filters, sorting and pagination; a run details page; a trial evidence page; tests; documentation. **Not built (by decision):** span inspection and the judge panel (M4.3), comparisons (M4.4).
+No backend code, schema, migration, dependency or `runs/` artifact changed, and no paid or live API call was made. **Status: awaiting owner review; nothing is staged or committed.**
+
+**Owner decisions applied.** Suite filter is a plain text input (no dropdown from a paginated list; `GET /suites` deferred). Costs are shown only with the backend's semantics: an upper bound is never shown as spending.
+Assertion `expected`/`actual` are collapsed by default. All times are UTC and labelled.
+
+**Key design decisions.**
+- *URL is the single source of list state* (`src/runsQuery.ts`): validated parse, default-omitting serialize, page reset on any filter/sort/size change, inclusive UTC day range mapped to the API's exclusive `started_to`. Invalid options are ignored and named in a notice.
+- *Stale responses cannot win.* `useApi` now flags a superseded effect and ignores its late response. This fixed a real bug: a test that resolved an older request after a newer one left the page stuck loading.
+- *Cost semantics preserved* (`src/format.ts`): exact / partial (at least, at most) / embedding bound / unknown / known zero are distinct; nothing is summed or rounded.
+- *Recorded assertion order preserved*, with anchors and a "What did not pass" summary that links to the row instead of reordering. `expected`/`actual` are not mounted until opened, and are clipped at 4,000 characters.
+- *Errored is not failed*: errored trials are listed as needing attention but labelled as harness problems.
+
+**Evidence.**
+- Frontend (PowerShell): `npm run check` → typecheck clean, ESLint clean, **13 files, 237 tests passed**, `API contract up to date`; `npm run build` → 121 modules, JS 312.85 kB (96.36 kB gzip), CSS 27.80 kB; `npm audit` → 0 vulnerabilities.
+- Python (unchanged code): `uv run pytest -q` → **1495 passed, 136 deselected**; `uv run --env-file .env pytest -m postgres -q` → **136 passed**; `ruff check` clean; `ruff format --check` 175 files formatted; `uv lock --check` resolved; `alembic current` `7751e3481bb0 (head)`, `alembic check` no new operations.
+- Real data: a temporary live test (deleted afterwards) exercised the Vite proxy and the real API over the five historical runs: every filter (verdict, status, suite, version, config, UTC date), all 7 sorts (deterministic and reversible), paging (stable, past-the-end empty with total kept); verdicts, statuses, costs, critical violations and recorded-trial counts matched the saved JSON for all five runs; the failed RAG trial's 15 assertions matched the JSON in order, with the only non-pass being `groundedness` (position 15, non-critical); all 45 trials and 364 assertions opened with matching outcome counts. Observed costs: Agent `$0.0008202`, judge `$0.0003724` for that run's totals; RAG run embeddings shown as "at most".
+- Real browser (headless Chrome driven over the DevTools protocol, 1440 px, dark and light): **28 of 28 checks** across Runs → Run details → Trial details: five real runs listed newest first; FAIL filter, back and forward; invalid and valid suite id; no-match empty state; UTC one-day range; sort by suite and page size together; ignored parameters notice; past-the-end page; open run, open failed trial, jump to assertion 15, expected/actual absent until opened, recorded order 1 to 15; back navigation through the flow; missing run, missing trial and malformed trial id.
+- Side effects: hash of every row in `agenttrace_dev` identical to the pre-M4 snapshot (`c1dd13e7…05a5bf`); the hash of all 64 `runs/` files identical; changed files are valid UTF-8, LF only, and contain no secrets; `git status` shows no change under `src/`, migrations, `pyproject.toml` or `uv.lock`.
+
+**Issues discovered and fixed during the work.** The stale-response race above; run ids and suites wrapping mid-token; a stranded "to" date control (now one date group); the Cost column clipped at 1440 px (columns merged to seven, verified to fit at 1440, 1600 and 1920 px); a failing assertion buried at position 15 (summary with jump links added); a lone invalid byte written by a default-encoding edit (repaired, every file re-checked as UTF-8). Two browser-script checks initially failed because of the script itself (the sort header text includes a glyph, and a label contains the word "Expected"), not the app; they were corrected and rerun.
+
+**Limitations.** The table scrolls inside its panel at about 1280 px and narrower. Filters take two rows at 1440 px. No suite dropdown (needs a future `GET /suites`). Date inputs use the browser's own control. No span content, judge panel or comparison yet. Local only: the API has no authentication.
 
 ## M4.1 — Frontend foundation
 

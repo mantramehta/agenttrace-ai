@@ -12,6 +12,7 @@ describe("resultKind", () => {
     ["failed", "fail"],
     ["INCONCLUSIVE", "inconclusive"],
     ["inconclusive", "inconclusive"],
+    ["insufficient_evidence", "inconclusive"],
     ["errored", "error"],
     ["ERROR", "error"],
     ["something-new", "neutral"],

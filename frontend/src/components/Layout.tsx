@@ -121,7 +121,7 @@ export function Layout() {
       <div className="flex min-w-0 flex-col">
         <TelemetryStrip />
         <ConnectionBanner />
-        <main id="main" className="w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-10 lg:py-10">
+        <main id="main" className="w-full max-w-[1680px] flex-1 px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
           {/* keyed by path: moving to another page gives a crashed page a fresh start */}
           <RouteErrorBoundary key={pathname}>
             <Outlet />
