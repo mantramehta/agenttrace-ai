@@ -225,6 +225,13 @@
     background-color: var(--sunken);
   }
 
+  /* A span that never finished: its timing bar runs to the end of the trace and is hatched, because its real
+     length is unknown. */
+  .bar-open {
+    background-image: repeating-linear-gradient(135deg, var(--inconclusive) 0 3px, transparent 3px 6px);
+    border: 1px solid var(--inconclusive);
+  }
+
   /* Indeterminate "signal sweep" shown while a request is in flight. */
   .sweep {
     position: relative;

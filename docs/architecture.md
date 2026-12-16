@@ -101,7 +101,7 @@ changes a deterministic result (section 3.10).
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
-| React dashboard | Traces, ledger and version comparison in a browser | Foundation (M4.1) and runs, run and trial screens (M4.2) built; trace inspector and comparisons planned |
+| React dashboard | Traces, ledger and version comparison in a browser | Foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3) built; comparisons planned |
 | CI agent-regression gate | Run and compare on demand, fail on regressions | Planned (M5) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
@@ -978,3 +978,28 @@ cases; parts are never summed or rounded, and an upper bound is never presented 
 Errored trials are explained as harness problems, never as agent failures; deterministic outcomes are shown as decisive and the judge is not given authority in the UI.
 
 **Limits.** The table scrolls inside its panel below about 1280 px; filters take two rows at 1440 px; no suite dropdown; no span inspector, judge panel or comparison yet (M4.3, M4.4).
+
+### 5.8 Trace inspector and advisory judge panel (M4.3)
+
+**What.** Two panels on the trial page over the existing `GET /trials/{id}/trace` and `GET /trials/{id}/judge`. No backend, schema or dependency change. Each panel
+loads on its own (`useApi`), so a failed trace or judge request shows its error and Retry inside that panel while the trial's outcome and assertions stay visible.
+
+**Real structure, not an invented sequence.** `src/traceTree.ts` turns the flat, recorded span list into rows: children under their parent in recorded order, a depth-first
+walk, every span exactly once (a missing parent makes a flagged root; a parent loop cannot hang the page). Timing bars and offsets come from the recorded timestamps parsed
+with their microseconds (`Date.parse` alone drops them); widths use the monotonic `duration_ms`. Unfinished spans (`running`/`incomplete`, no end) get an open, hatched bar
+and "never finished" text; no duration is invented. The real traces have three levels: agent root, model and tool calls, and a retrieval under its search tool.
+
+**Evidence handling.** Shown by default: timing, status, errors (type and message), all attributes, model usage and attempts, retrieval ranks/ids/scores, judge status,
+verdict, classifications, citations, passage references, tokens and cost. Hidden until revealed: every span's `input` and `output` (system prompts, conversations, tool
+arguments and results, queries, model output) and the judge's claim text and explanations (quoted from the agent's answer). `provider_raw` blocks need a second reveal because
+opaque provider blocks can carry reasoning. Exception messages (which can quote tool arguments or prompts) and any attribute that is not a number, a boolean or a short whitespace-free string are treated as evidence too: the error type and attribute keys show, the text needs its own reveal. Reveals reset when another span or trace is selected. Values render only as React text (pretty JSON or plain text), clipped per field at
+12,000 characters. Nothing is logged. None of this is access control: the browser already holds the response, so authentication and evidence-access controls remain a
+prerequisite for any non-local use (runbook, security limitations).
+
+**Judge semantics are displayed, not reinterpreted.** The panel states the judge's scope word for word, shows the deterministic trial outcome first, and prints status and verdict
+exactly as stored. Colour follows the judge's own mapping in `judge_assertion` (supported pass, unsupported or contradicted fail, uncertain or not assessed inconclusive, invalid
+response or judge error ERROR; "no assessable claims" is neutral because it passes only vacuously), but the label is always the stored word. The run verdicts are unchanged: the first v3 run is still FAIL with zero critical violations and the
+later v3 run PASS.
+
+**Limits.** Revealed input and output are pretty JSON per top-level field, not a chat-style transcript. The span tree has no virtualization (real traces have at most 8 spans).
+The selected span is not kept in the URL, so it is not bookmarkable.

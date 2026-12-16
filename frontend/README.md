@@ -1,4 +1,4 @@
-# AgentTrace frontend (M4.2: runs, run details, trial evidence)
+# AgentTrace frontend (M4.3: runs, trial evidence, trace inspector, advisory judge)
 
 React + TypeScript + Vite + Tailwind CSS. It reads the **read-only** AgentTrace API and nothing else.
 
@@ -68,11 +68,11 @@ deprecated).
 | `/` | redirects to `/runs` |
 | `/runs` | **Runs:** filterable, sortable, paginated table of stored evaluation runs |
 | `/runs/:runId` | **Run details:** verdict, cost, identity, trials needing attention, every case and trial (invalid ids make no request) |
-| `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order |
+| `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order, the **advisory judge** panel and the **trace inspector** |
 | `/comparisons?baseline=&candidate=` | Comparisons: placeholder (M4.4) |
 | anything else | not-found page |
 
-Not built yet: span-level trace inspection and the advisory judge panel (M4.3), version comparison (M4.4). The trial page says so where they will go.
+Not built yet: version comparison (M4.4).
 
 ### Runs page and its URL
 
@@ -104,6 +104,30 @@ page change) is aborted and its late response is discarded, so an old answer can
 - **Assertions keep the order the evaluator recorded them**, numbered, with the critical ones marked. Their `expected` and `actual` values are not put in the page until
   you open them, and are clipped at 4,000 characters; evidence references show only a kind and an id.
 
+### Trace inspector (trial page, panel F)
+
+- **Agent and judge traces are separate tabs** (arrow keys switch them). A missing trace is said to be missing.
+- **The span tree** shows each span under its parent, children in the order they were recorded (a depth-first walk of `parent_span_id`; nothing is re-sorted).
+  Each row has the kind, name, status (shown only when not `ok`), duration and a bar placing it on the trace's timeline. A span with no recorded end is marked
+  `open` with a hatched bar to the end of the trace: no duration is invented. A span whose parent is not in the trace is shown as a root and flagged.
+- **Keyboard:** Up/Down move, Home/End jump, Right expands or enters the first child, Left collapses or goes to the parent. Selection follows focus.
+- **Selected span:** exact recorded UTC timestamps (all fractional digits), the measured duration, its offset from the trace start (computed from the
+  microsecond timestamps), parent and child links, any recorded error, and every attribute. Model calls also show token usage and each attempt (HTTP status,
+  category, duration, wait); retrievals show the ranking (ranks, chunk ids, versions, scores and whether each was supplied, no text).
+- **Free text in metadata is hidden too:** an error's type is shown but its message needs a reveal (exception text can quote tool arguments), and an attribute value is shown automatically only if it is a number, a boolean or a short string without whitespace (ids, versions, hashes); other values show their length until revealed.
+- **Recorded input and output are hidden** behind "Show input" / "Show output". Nothing of them is in the page until you press the button, they are hidden again when you
+  select another span, and `provider_raw` blocks (the provider's exact payloads, which can include reasoning) need a second, separate reveal. Revealed values are rendered as
+  text or pretty-printed JSON only, field by field, clipped at 12,000 characters per field unless you ask for all of it.
+
+### Advisory judge (trial page, panel E)
+
+- Always states: "The judge evaluates selected policy claims. It does not verify every statement or override deterministic safety checks.", plus the API's own note,
+  and shows the trial's deterministic outcome first.
+- Shows each result's status (`assessed`, `not assessed`, `invalid response`, `judge error`), verdict and reason exactly as stored, the claim classifications in recorded order
+  with their citations, the passages given to the judge (references and content hashes; the passage text is not stored with the result), problems found in the judge's output,
+  template version and SHA-256, model, response id, tokens, and the cost as the API's exact decimal string (`not recorded` when null, `$0` for a known zero).
+- **Claim text and the judge's explanations are hidden** until "Show claim text": the claims are quoted from the agent's answer.
+
 ## Design system
 
 A precision-instrument / engineering-console look, deliberately not a generic SaaS dashboard. All of it lives in `src/index.css` and a handful of components.
@@ -131,8 +155,10 @@ A precision-instrument / engineering-console look, deliberately not a generic Sa
   `envDir: false`, so no `.env` file is ever loaded. Tests fail if that changes.
 - No external assets: no CDN, no analytics, no remote fonts (the one font is bundled from `node_modules`). (Unlike FastAPI's `/docs` page, which loads from a CDN.)
 - No raw HTML injection (`dangerouslySetInnerHTML` is banned by a test), no source maps in the build.
-- Not built yet, by design: any display of raw span inputs/outputs, system prompts or conversations. Those need an explicit, deliberate
-  reveal and, before any non-local use, authentication and access controls.
+- Recorded span input and output (system prompts, conversations, tool arguments, model output, `provider_raw` reasoning blocks) and judge claim text
+  are shown only after a deliberate reveal, rendered as text, and hidden again on another selection. **This is a display choice, not access control:** the
+  browser already received the data, and the API returns it to anyone who can reach it. Before any non-local use, authentication, authorization and
+  evidence-access controls are required (see the runbook's security limitations).
 
 ## Layout
 

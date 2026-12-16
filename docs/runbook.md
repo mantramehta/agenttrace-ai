@@ -156,5 +156,7 @@ The API is a **local development tool**. Before it is reachable by anyone else, 
    itself loads nothing from a CDN.
 5. No CORS is configured on purpose. Add a narrow allowlist only when a browser frontend needs it.
 
-The dashboard adds no protection of its own: it is a client of this unauthenticated API. Until the items above exist, keep both on
+The dashboard adds no protection of its own: it is a client of this unauthenticated API. Its trace inspector (M4.3) keeps span input and output
+and judge claim text hidden until the user reveals them, but that is a display choice: the browser has already received the data, so it is not an
+access control. Until the items above exist, keep both on
 `127.0.0.1`, and do not tunnel, forward, share a screen of trace evidence, or deploy either.

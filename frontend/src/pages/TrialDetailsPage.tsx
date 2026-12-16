@@ -1,12 +1,15 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api/client";
 import { ApiError } from "../api/errors";
 import type { TrialAssertions, TrialDetail } from "../api/types";
 import { useApi } from "../api/useApi";
 import { AssertionList, NotPassing } from "../components/AssertionList";
+import { JudgePanelBody } from "../components/JudgePanel";
 import { PageHeader } from "../components/PageHeader";
 import { Panel } from "../components/Panel";
 import { ErrorState, LoadingState } from "../components/StateViews";
+import { TraceInspector, type TraceRole } from "../components/TraceInspector";
 import { VerdictChip } from "../components/VerdictChip";
 import { describeTrialCost } from "../format";
 import { parseTrialId, routes } from "../routes";
@@ -26,8 +29,48 @@ function yesNo(value: boolean | null, none: string) {
   return value === null ? <span className="text-muted">{none}</span> : value ? "yes" : "no";
 }
 
+/** The advisory judge results. Loaded on their own, so a failure here never hides the trial's own evidence. */
+function JudgeSection({ trialId, hasTrace, onOpenTrace }: { trialId: number; hasTrace: boolean; onOpenTrace: () => void }) {
+  const { state, retry } = useApi(`judge:${trialId}`, (signal) => api.getTrialJudge(trialId, { signal }));
+  return (
+    <Panel id="judge" index="E" title="Advisory judge" meta="advisory evidence, never decides the outcome">
+      {state.status === "loading" ? (
+        <LoadingState label="Loading judge results" />
+      ) : state.status === "error" ? (
+        <ErrorState error={state.error} onRetry={retry} />
+      ) : (
+        <JudgePanelBody judge={state.data} hasTrace={hasTrace} onOpenTrace={onOpenTrace} />
+      )}
+    </Panel>
+  );
+}
+
+/** The recorded agent and judge traces, loaded on their own like the judge results. */
+function TraceSection({ trialId, role, onRole }: { trialId: number; role: TraceRole; onRole: (role: TraceRole) => void }) {
+  const { state, retry } = useApi(`trace:${trialId}`, (signal) => api.getTrialTrace(trialId, { signal }));
+  return (
+    <Panel id="traces" index="F" title="Execution traces" meta="span metadata shown; recorded input and output hidden until revealed">
+      {state.status === "loading" ? (
+        <LoadingState label="Loading traces" />
+      ) : state.status === "error" ? (
+        <ErrorState error={state.error} onRetry={retry} />
+      ) : (
+        <div className="-mx-[0.9rem] -mb-[1.1rem] -mt-4">
+          <TraceInspector traces={state.data} role={role} onRole={onRole} />
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 function TrialBody({ trial, assertions }: { trial: TrialDetail; assertions: TrialAssertions }) {
   const outcomes = ASSERTION_ORDER.filter((name) => (trial.assertion_outcomes[name] ?? 0) > 0);
+  const [traceRole, setTraceRole] = useState<TraceRole>("agent");
+  const openJudgeTrace = () => {
+    setTraceRole("judge");
+    // After the tab switch renders: move focus (and the view) to the judge tab, so keyboard users land there too.
+    setTimeout(() => document.getElementById("trace-tab-judge")?.focus(), 0);
+  };
   return (
     <div className="space-y-6">
       <div className="grid gap-6 xl:grid-cols-2">
@@ -83,7 +126,15 @@ function TrialBody({ trial, assertions }: { trial: TrialDetail; assertions: Tria
             <Fact label="Traces">
               <span className="text-muted">
                 {trial.agent_trace_id ? "agent trace recorded" : "no agent trace"} · {trial.judge_trace_id ? "judge trace recorded" : "no judge trace"}
-                {trial.judge_kinds.length > 0 ? ` · judge: ${trial.judge_kinds.join(", ")}` : ""}. Span content and the advisory judge result are not shown yet.
+                {trial.judge_kinds.length > 0 ? ` · judge: ${trial.judge_kinds.join(", ")}` : ""}
+              </span>
+              <span className="mt-1 flex flex-wrap gap-x-4">
+                <a href="#traces" className="text-accent underline underline-offset-4">
+                  Inspect the traces
+                </a>
+                <a href="#judge" className="text-accent underline underline-offset-4">
+                  Advisory judge
+                </a>
               </span>
             </Fact>
           </dl>
@@ -116,6 +167,9 @@ function TrialBody({ trial, assertions }: { trial: TrialDetail; assertions: Tria
         </div>
         <p className="mt-6 pt-2 text-xs text-muted">Assertions are listed in the order the evaluator recorded them. Deterministic assertions decide the outcome.</p>
       </Panel>
+
+      <JudgeSection trialId={trial.trial_id} hasTrace={trial.judge_trace_id !== null} onOpenTrace={openJudgeTrace} />
+      <TraceSection trialId={trial.trial_id} role={traceRole} onRole={setTraceRole} />
     </div>
   );
 }

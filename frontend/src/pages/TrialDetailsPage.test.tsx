@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetTelemetry } from "../api/telemetry";
 import { HEALTH_OK, fakeApi, json } from "../test/helpers";
-import { makeAssertion, makeTrialDetail } from "../test/fixtures";
+import { makeAssertion, makeJudge, makeTrialDetail } from "../test/fixtures";
 import { renderApp } from "../test/harness";
 
 afterEach(() => {
@@ -32,15 +32,21 @@ function setup(trial = failedTrial, list = assertions) {
     "/health": json(HEALTH_OK),
     [`/trials/${trial.trial_id}`]: json(trial),
     [`/trials/${trial.trial_id}/assertions`]: json({ trial_id: trial.trial_id, trial_outcome: trial.outcome, assertions: list }),
+    [`/trials/${trial.trial_id}/judge`]: json(makeJudge([], trial.trial_id, trial.outcome)),
+    [`/trials/${trial.trial_id}/trace`]: json({ trial_id: trial.trial_id, agent: null, judge: null }),
   });
 }
 
 describe("trial details", () => {
-  it("loads the trial and its assertions together", async () => {
+  it("loads the trial and its assertions together, then the judge results and traces on their own", async () => {
     const { calls } = setup();
     renderApp("/trials/44");
     await screen.findByText("All assertions (6)");
-    expect(calls.map((c) => c.url).filter((u) => u.startsWith("/api/trials/"))).toEqual(["/api/trials/44", "/api/trials/44/assertions"]);
+    await screen.findByText("No judge ran for this trial.");
+    await screen.findByText("No agent trace is stored for this trial.");
+    expect(calls.map((c) => c.url).filter((u) => u.startsWith("/api/trials/"))).toEqual([
+      "/api/trials/44", "/api/trials/44/assertions", "/api/trials/44/judge", "/api/trials/44/trace",
+    ]);
   });
 
   it("makes a failed trial with a critical violation unmistakable, and links to its run", async () => {

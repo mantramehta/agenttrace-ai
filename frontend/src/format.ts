@@ -84,3 +84,32 @@ export function describeCost(cost: RunCostFields): CostPart[] {
 export function describeTrialCost(usd: string | null): string {
   return usd === null ? "unknown" : `$${usd}`;
 }
+
+const EXACT_UTC = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?(?:Z|[+-]00:00)$/;
+
+/**
+ * A recorded timestamp exactly as stored, with all of its fractional digits ("2026-12-14 11:50:16.183386 UTC").
+ * Spans are microseconds apart, so the minute-level `formatUtc` would hide their order. A timestamp with a
+ * non-zero offset is converted (millisecond precision); unparseable input is shown as is. `zone: false` is for
+ * places whose label already says (UTC).
+ */
+export function formatUtcExact(iso: string, zone = true): string {
+  const suffix = zone ? " UTC" : "";
+  const match = EXACT_UTC.exec(iso);
+  if (match) return `${match[1]} ${match[2]}${match[3] ?? ""}${suffix}`;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toISOString().replace("T", " ").replace("Z", "")}${suffix}`;
+}
+
+/**
+ * A measured duration, readable at a glance ("0.48 ms", "135.9 ms", "3.94 s"). `null` means no duration was
+ * recorded (an unfinished span): it is never shown as zero. The exact recorded value is shown beside it where
+ * precision matters.
+ */
+export function formatDuration(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return "not recorded";
+  if (ms < 1) return `${ms.toFixed(2)} ms`;
+  if (ms < 1000) return `${ms.toFixed(1)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
+}

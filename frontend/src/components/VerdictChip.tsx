@@ -46,13 +46,17 @@ export function ResultGlyph({ kind, className = "size-2.5 shrink-0" }: { kind: R
   );
 }
 
-/** The result state as text, hue, glyph and pattern: never colour alone. */
-export function VerdictChip({ value, label }: { value: string | null | undefined; label?: string | undefined }) {
-  const kind = resultKind(value);
+/** A chip in one of the result styles, for vocabularies the caller maps itself (span status, judge verdicts). */
+export function StateChip({ kind, label }: { kind: ResultKind; label: string }) {
   return (
     <span className={`chip chip-${kind}`} data-result={kind}>
       <ResultGlyph kind={kind} />
-      {label ?? value ?? "unknown"}
+      {label}
     </span>
   );
+}
+
+/** The result state as text, hue, glyph and pattern: never colour alone. */
+export function VerdictChip({ value, label }: { value: string | null | undefined; label?: string | undefined }) {
+  return <StateChip kind={resultKind(value)} label={label ?? value ?? "unknown"} />;
 }

@@ -31,8 +31,9 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M3.5 | Read-only query layer and FastAPI app | done | 2026-12-16 | [M3.5 log](#m35--read-only-api) |
 | M3.6 | Final backend hardening and handoff (runbook, timeout, tests) | done. **M3 is functionally complete for local development; it is not production-ready (no authentication).** | 2026-12-16 | [M3.6 log](#m36--final-backend-hardening-and-handoff) |
 | M4.1 | Dashboard foundation (React, TypeScript, Vite, Tailwind, CI job) | done, committed (`a2382a0`), CI green | 2026-12-16 | [M4.1 log](#m41--frontend-foundation) |
-| M4.2 | Runs list, run details, trial evidence | implemented and verified locally; **awaiting owner review, not staged or committed** | 2026-12-16 | [M4.2 log](#m42--runs-run-details-and-trial-evidence) |
-| M4.3, M4.4 | Trace inspector and advisory judge panel; version comparisons | not started | | |
+| M4.2 | Runs list, run details, trial evidence | done, committed (`707b30e`), CI green | 2026-12-16 | [M4.2 log](#m42--runs-run-details-and-trial-evidence) |
+| M4.3 | Trace and span inspector, advisory judge panel | done after a privacy review (see the M4.3 log) | 2026-12-16 | [M4.3 log](#m43--trace-inspector-and-advisory-judge-panel) |
+| M4.4 | Version comparisons | not started | | |
 | M5 | CI agent-regression gate | not started | | |
 | M6 | Security, deployment and demo readiness | not started | | |
 
@@ -40,6 +41,43 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M4.3 — Trace inspector and advisory judge panel
+
+**Scope:** a trace and span inspector and an advisory judge panel on the trial page, over the existing `GET /trials/{id}/trace` and `GET /trials/{id}/judge`; tests and
+documentation. **Not built:** comparisons (M4.4). No backend code, API, schema, migration or dependency changed; no `runs/` artifact or database row changed; no Anthropic
+or Voyage call was made. **Status: privacy review done; committed after the owner's approval.**
+
+**Inspected first.** The real responses of all 45 stored trials: 47 traces and 236 spans, all `ok` and finished, kinds agent, llm, tool, retrieval and judge, at most three
+levels (agent root, model and tool calls, a retrieval under its search tool). Two trials have a judge result: trial 44 (first v3 run) `assessed`/`unsupported`, 3 supported
+and 2 unsupported claims, cost `0.0003724`; trial 45 (later v3 run) `assessed`/`supported`, 3 supported claims, cost `0.0003365`. The backend vocabularies were read from
+the code, not inferred from these five runs: span status `running/ok/error/incomplete`, error `{type, message}`, judge status `assessed/not_assessed/invalid_response/judge_error`,
+verdict and classification values. Finding: model outputs carry `provider_raw` blocks, which for opaque blocks hold reasoning; judge claim text is quoted from the agent's answer.
+
+**Key design decisions.**
+- *Structure comes from the data*: `src/traceTree.ts` nests spans by `parent_span_id`, keeps recorded order among siblings, and walks depth-first. Nothing is re-sorted; a missing parent is a flagged root.
+- *Exact time*: timestamps are shown with every recorded fractional digit, offsets are computed from microseconds (the first fix after viewing real data: `Date.parse` showed a 0.3 ms offset as `+0.00 ms`), the measured `duration_ms` is shown exactly beside the readable value, and an unfinished span says so instead of showing a duration.
+- *Hidden by default*: span input and output, `provider_raw` (a second reveal), and claim text. Metadata (attributes, usage, attempts, retrieval ids and scores, judge identity, tokens, cost) is shown. Reveals reset on another span. Rendering is text only, clipped per field.
+- *Independent loading*: the judge and trace panels each load, fail and retry on their own, so the trial's outcome and assertions always stay visible.
+- *Judge displayed, not reinterpreted*: the scope statement word for word, the deterministic outcome first, status and verdict as stored, cost as the exact decimal string.
+
+**Evidence.**
+- Frontend (PowerShell): `npm run check` → typecheck clean, ESLint clean, **15 files, 292 tests passed** (55 new: 41 page tests for the inspector and judge, 10 tree tests, 4 format tests; 1 existing test extended to the two new requests), `API contract up to date`; `npm run build` → JS 348.84 kB (105.18 kB gzip), CSS 31.59 kB; `npm audit` → 0 vulnerabilities. The bundle has no source maps and no new external URLs.
+- Tests are shown to bite: 7 deliberate bugs were planted one at a time and each made tests fail (provider_raw not masked: 1; evidence open by default: 5; claims revealed by default: 3; rows re-sorted: 12; reveal kept across spans: 1; cost rounded: 1; stale guard removed: 1). Every file was restored.
+- Python (unchanged): `uv run pytest -q` → **1495 passed, 136 deselected**; `uv run --env-file .env pytest -m postgres -q` → **136 passed**; `ruff check` clean; `ruff format --check` 175 files formatted.
+- Real browser, real data (headless Chrome over the DevTools protocol, 1440 px): **1095 of 1095 checks** over all 45 trials and both tabs. For every trace, the tree's span ids and levels equal an independent depth-first walk of the API response; every row's name, kind, status and duration match; every one of the 236 spans was selected and its exact UTC start and measured duration found; after each selection the page contained none of the trial's natural-language input/output strings or claim text (a positive control showed the detector finds 2 of 14 such strings once one input is revealed). For trials 44 and 45: status, verdict, exact cost, tokens, template version and SHA, claim classifications in recorded order, passages, and claim text appearing only after the reveal. The runs page and API still show the first v3 run FAIL with 0 critical violations and the later v3 run PASS. No console error, warning or exception.
+- Layout: no horizontal overflow at 390, 1024, 1440 and 1920 px, dark and light; tree and details side by side from the xl breakpoint, stacked below it.
+- Side effects: database row hash identical to the pre-M4 snapshot (`c1dd13e7…05a5bf`); all 64 `runs/` files identical; alembic at `7751e3481bb0 (head)`; changed files valid UTF-8, LF only, no secrets; no change under `src/`, migrations, `pyproject.toml`, `uv.lock`, `package.json` or `package-lock.json`.
+
+**Privacy review (owner's request, before commit).** Every field rendered automatically was audited against the real data and the code that writes it.
+- *Safe by construction, verified:* retrieval ranking shows only rank, chunk id, version, score, `supplied` and a fixed omission code (no text, `content_sha256` not shown); judge `reason` and `problems` are fixed strings written by `judge.py` (for example "claim 2 cites 1 id(s) that were not given to the judge", "the judge request failed: <exception type>"), never claim text; passages are references and hashes; trace and span names are code-authored. In the real data every attribute value is a number, a boolean or an identifier, there are no recorded errors, and none of the natural-language strings in a trial's input and output appeared in any automatically rendered field (only model, tool and request ids, which occur in both).
+- *Latent exposure paths found by reading the code, fixed:* (1) the tracer stores `str(exc)` as a span or trace error message, and an exception message can quote tool arguments or prompt text (for example a validation error echoing an input value); (2) the tracer accepts any string as an attribute, so prose could be copied into one. No such value exists in the stored data. Fix: the error **type** stays visible and the **message** needs its own reveal; an attribute value is shown automatically only if it is a number, a boolean, or a short string without whitespace (up to 128 characters, so ids, versions and SHA-256 hashes still show); any other value, and the model summary derived from attributes, is hidden behind a reveal that shows only its length. The same rule applies to trace-level attributes and errors.
+- *Regression tests (7 new, each shown to fail when its fix is removed):* error type visible and message hidden; free-text attribute hidden on span and trace and not used for the model summary; identifier and numeric metadata still visible; reveal reset on another span and on another trace tab; input, output and `provider_raw` hidden again after switching traces; judge fields carry no claim text; Tab and Shift+Tab are not trapped (one tab stop for the trace tabs and one for the tree, and the next stop is inside the details).
+- *Remaining, stated plainly:* an identifier-shaped string (no spaces) is shown even if it were content; the backend never writes such a thing, but the rule is a heuristic, not a guarantee. Hiding is a display choice, not access control.
+
+**Issues discovered and fixed during the work.** Offsets lost their microseconds (fixed as above); trace-summary timestamps wrapped (the column label already says UTC, so the suffix was dropped there); names truncated in a too-narrow tree column (columns made equal); the judge model line repeated an identical model (shown once with "requested and responded"); span names on phones split mid-word (now wrap at spaces). Also: the local stack had stopped since the M4.2 review (Docker Desktop was not running); it was restarted with the runbook commands, with no change to the database. Two first-run test failures were ambiguous queries in the new tests, not app bugs.
+
+**Limitations.** Revealed input and output are pretty JSON per top-level field rather than a chat-style transcript. The tree is not virtualized (real traces have at most 8 spans). The selected span and tab are not in the URL. The real data has no errored, unfinished or orphaned spans and no non-assessed judge results, so those states are verified with synthetic test data only. Hiding is not access control: the API is unauthenticated and local only.
 
 ## M4.2 — Runs, run details and trial evidence
 

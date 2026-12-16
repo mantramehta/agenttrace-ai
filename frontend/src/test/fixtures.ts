@@ -1,6 +1,6 @@
 // TEST DATA ONLY. Typed against the generated API contract, so a backend change breaks these at compile
 // time. Values are synthetic and are never shown by the app; the app displays only what the API returns.
-import type { RunCases, RunDetail, RunPage, RunSummary, TrialAssertions, TrialDetail, TrialSummary, VersionPage } from "../api/types";
+import type { RunCases, RunDetail, RunPage, RunSummary, TrialAssertions, TrialDetail, TrialJudge, TrialSummary, TrialTraces, VersionPage } from "../api/types";
 import { buildUrl } from "../api/client";
 import { DEFAULT_VIEW, type RunsView, toApiQuery } from "../runsQuery";
 
@@ -78,4 +78,40 @@ export function makeAssertion(position: number, over: Partial<TrialAssertions["a
 /** The key the fake API uses for the runs request of a view (the client's own URL building, minus /api). */
 export function runsKey(view: Partial<RunsView> = {}): string {
   return buildUrl("/runs", toApiQuery({ ...DEFAULT_VIEW, ...view })).replace(/^\/api/, "");
+}
+
+type Trace = NonNullable<TrialTraces["agent"]>;
+type Span = Trace["spans"][number];
+type JudgeResult = TrialJudge["results"][number];
+
+/** A synthetic span id: a valid UUID whose last group is the given number. */
+export const spanId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+export function makeSpan(n: number, over: Partial<Span> = {}): Span {
+  return {
+    span_id: spanId(n), parent_span_id: null, seq: n, kind: "llm", name: `span-${n}`, status: "ok",
+    start_time: "2026-12-01T10:00:00.000000Z", end_time: "2026-12-01T10:00:01.000000Z", duration_ms: 1000,
+    input: null, output: null, attributes: {}, error: null, ...over,
+  };
+}
+
+export function makeTrace(spans: Span[], over: Partial<Trace> = {}): Trace {
+  return {
+    trace_id: "00000000-0000-4000-9000-000000000001", role: "agent", name: "synthetic-suite/case-a/trial-0", status: "ok",
+    start_time: "2026-12-01T10:00:00.000000Z", end_time: "2026-12-01T10:00:04.000000Z", duration_ms: 4000,
+    attributes: {}, error: null, spans, ...over,
+  };
+}
+
+export function makeJudgeResult(over: Partial<JudgeResult> = {}): JudgeResult {
+  return {
+    kind: "groundedness", template_version: "synthetic-template-v1", template_sha256: "c3".repeat(32), status: "assessed",
+    verdict: "supported", reason: null, trace_id: "00000000-0000-4000-9000-000000000002", requested_model: "synthetic-model",
+    responding_model: "synthetic-model", response_id: "synthetic-response", input_tokens: 100, output_tokens: 20,
+    cost_usd: "0.0000420", problems: [], passages: [], claims: [], ...over,
+  };
+}
+
+export function makeJudge(results: JudgeResult[], trialId = 7, outcome = "passed"): TrialJudge {
+  return { trial_id: trialId, trial_outcome: outcome, note: "synthetic advisory note", results };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeCost, describeTrialCost, formatUtc } from "./format";
+import { describeCost, describeTrialCost, formatDuration, formatUtc, formatUtcExact } from "./format";
 
 const none = {
   agent_known_usd: null, agent_upper_bound_usd: null, agent_complete: null,
@@ -65,5 +65,33 @@ describe("describeTrialCost", () => {
     expect(describeTrialCost(null)).toBe("unknown");
     expect(describeTrialCost("0")).toBe("$0");
     expect(describeTrialCost("0.0002295")).toBe("$0.0002295");
+  });
+});
+
+describe("formatUtcExact", () => {
+  it("shows a recorded timestamp with every fractional digit, labelled UTC", () => {
+    expect(formatUtcExact("2026-12-14T11:50:16.183386Z")).toBe("2026-12-14 11:50:16.183386 UTC");
+    expect(formatUtcExact("2026-12-14T11:50:16Z")).toBe("2026-12-14 11:50:16 UTC");
+    expect(formatUtcExact("2026-12-14T11:50:16.5+00:00")).toBe("2026-12-14 11:50:16.5 UTC");
+  });
+
+  it("converts a non-UTC offset, omits the zone on request, and shows garbage as is", () => {
+    expect(formatUtcExact("2026-12-14T13:50:16.25+02:00")).toBe("2026-12-14 11:50:16.250 UTC");
+    expect(formatUtcExact("2026-12-14T11:50:16.183386Z", false)).toBe("2026-12-14 11:50:16.183386");
+    expect(formatUtcExact("yesterday")).toBe("yesterday");
+  });
+});
+
+describe("formatDuration", () => {
+  it("is readable at every scale", () => {
+    expect(formatDuration(0.3322)).toBe("0.33 ms");
+    expect(formatDuration(135.4853)).toBe("135.5 ms");
+    expect(formatDuration(3942.9749)).toBe("3.94 s");
+    expect(formatDuration(0)).toBe("0.00 ms");
+  });
+
+  it("never shows a missing duration as zero", () => {
+    expect(formatDuration(null)).toBe("not recorded");
+    expect(formatDuration(Number.NaN)).toBe("not recorded");
   });
 });

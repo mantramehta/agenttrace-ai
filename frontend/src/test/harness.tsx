@@ -20,9 +20,10 @@ function Controls() {
   );
 }
 
-export function renderApp(path: string) {
+/** Render the app at `path`. `before` are earlier history entries, reachable with the test-back button. */
+export function renderApp(path: string, before: string[] = []) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[...before, path]} initialIndex={before.length}>
       <HealthProvider intervalMs={3_600_000}>
         <AppRoutes />
         <Controls />

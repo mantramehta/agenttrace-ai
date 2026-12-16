@@ -10,18 +10,21 @@ export function Panel({
   meta,
   children,
   className = "",
+  id,
 }: {
   title: string;
   index?: string;
   meta?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** An anchor for in-page links. */
+  id?: string;
 }) {
-  const id = useId();
+  const headingId = useId();
   return (
-    <section aria-labelledby={id} className={`panel ${className}`}>
+    <section id={id} aria-labelledby={headingId} className={`panel ${className}`}>
       <div className="panel-head">
-        <h2 id={id} className="label flex items-center gap-2">
+        <h2 id={headingId} className="label flex items-center gap-2">
           {index ? (
             <span aria-hidden="true" className="text-accent">
               {index}
