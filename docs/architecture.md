@@ -1,10 +1,109 @@
 # AgentTrace AI: Architecture
 
-Status: **active development.** The evaluation foundation (M1) and retrieval with a groundedness judge (M2) are built,
-tested and verified with real model runs. The database and read-only API (M3) are built for local use. The remaining roadmap is the React/TypeScript
-dashboard (M4, foundation built), a CI agent-regression gate (M5), and security, deployment and demo readiness (M6).
-The detailed sections below are written for engineers: tags such as (M1.4) show which step built each part, and
-[progress.md](progress.md) holds the commands and real output behind every claim.
+Status: M0 to M5 and M6.1 to M6.3 are built. The evaluation engine, retrieval with a groundedness judge, PostgreSQL
+storage, the read-only API, the React dashboard and the offline CI regression gate are tested and have been exercised
+with real model runs. A read-only public demo of two approved runs is deployed on Render with a Neon PostgreSQL
+database ([public-demo.md](public-demo.md)). This is an individual portfolio project, not a hosted product.
+
+The detailed sections below are written for engineers. Tags such as (M1.4) show which step built each part, and
+[progress.md](progress.md) holds the commands and real output behind every claim. Sections 3 and 5 were written as
+each part was built; where a later milestone changed something, a dated note says so rather than rewriting the history.
+
+## 0. Architecture at a glance
+
+AgentTrace runs a tool-using agent against a test suite, records what it did, and judges that record with code. Its
+central idea is that **evidence comes from authoritative state** (the backend's own ledger and the recorded tool and
+model calls), not from the agent's reply. Everything else is built around keeping that evidence trustworthy: it is
+captured in isolation, evaluated deterministically, stored as an immutable file, and only then copied into a database,
+shown in a browser, or compared in CI.
+
+The system is a modular monolith: one repository, one Python distribution, a separate frontend, and no services
+beyond PostgreSQL. It is organized as five planes.
+
+```mermaid
+flowchart LR
+    subgraph EXEC["1 Execution plane (developer machine, paid calls only here)"]
+        CLI["live_cli<br/>plan, authorize, cost caps"]
+        AGENT["ShopDesk agent loop"]
+        LLM["AnthropicClient"]
+        TOOLS["Tool dispatcher"]
+        BACKEND["SafeBackend<br/>rules R1-R5, ledger"]
+        RET["search_policies<br/>Voyage embeddings, NumPy cosine"]
+        TRACER["Tracer<br/>agent, llm, tool, retrieval spans"]
+    end
+    subgraph EVAL["2 Evaluation plane"]
+        CHECKS["Deterministic assertions<br/>22 kinds"]
+        JUDGE["Groundedness judge<br/>own trace, own budget"]
+        RUNNER["Runner<br/>trial outcome, run verdict, exit code"]
+    end
+    subgraph STORE["3 Storage and query plane"]
+        JSON["Run directory<br/>redacted, versioned JSON (the record)"]
+        IMPORT["Importer<br/>validate, one transaction per run"]
+        PG[("PostgreSQL")]
+        API["Read-only FastAPI"]
+    end
+    subgraph PRES["4 Presentation plane"]
+        UI["React dashboard"]
+    end
+    subgraph GATEP["5 CI decision plane (GitHub Actions, offline)"]
+        GATE["agent-gate.yml<br/>base-commit code, PR files as data"]
+    end
+    CLI --> AGENT
+    AGENT --> LLM
+    AGENT --> TOOLS
+    TOOLS --> BACKEND
+    TOOLS --> RET
+    LLM -.-> TRACER
+    TOOLS -.-> TRACER
+    RET -.-> TRACER
+    TRACER --> CHECKS
+    BACKEND -->|ledger| CHECKS
+    CHECKS --> JUDGE
+    JUDGE --> RUNNER
+    RUNNER --> JSON
+    JSON --> IMPORT
+    IMPORT --> PG
+    PG --> API
+    API --> UI
+    JSON -->|committed baseline and candidate| GATE
+```
+
+| Plane | Runs where | Main code | Boundary rule |
+|---|---|---|---|
+| **1 Execution** | A developer machine, one process per run | `shopdesk.agent`, `shopdesk.tools`, `shopdesk.backends.safe`, `agenttrace.llm`, `agenttrace.rag`, `agenttrace.tracing`, `shopdesk.evaluation.live_cli` | The only plane that holds provider keys or spends money. Every trial gets a fresh backend, agent and trace. Business rules live in the backend, never in the model or the loop. |
+| **2 Evaluation** | The same process, after each trial | `agenttrace.evaluation` (engine, retrieval checks, judge models), `shopdesk.evaluation` (evidence, assertion kinds, suites), `agenttrace.runner` | Reads raw in-memory evidence and never repairs it. Deterministic assertions decide critical failures; the judge is one non-critical assertion; harness and judge errors make a trial `errored`, never `failed`. |
+| **3 Storage and query** | Local disk; local PostgreSQL or the demo database | `agenttrace.runner.storage`, `agenttrace.redaction`, `agenttrace.persistence`, `agenttrace.db`, `agenttrace.api` | Only sanitized evidence is written. The JSON run directory is authoritative; PostgreSQL is a copy that can be rebuilt from it. The API is GET-only and every request transaction is `READ ONLY`. |
+| **4 Presentation** | A browser; locally through the Vite proxy, publicly from the demo server | `frontend/`, `agenttrace.demo.server`, `agenttrace.api.public_scrub` | A client of the read-only API only, typed from its OpenAPI schema. It never runs an agent, calls a provider or writes data. |
+| **5 CI decision** | GitHub Actions on every pull request | `.github/workflows/agent-gate.yml`, `agenttrace.gate` | Offline: no secrets, no provider calls. Runs only the base commit's code and reads the PR's files as data, so a PR cannot change the rules it is judged by. |
+
+**Why these boundaries exist.**
+
+- **Execution is isolated from everything public.** Paid calls need explicit, two-step authorization and a cost cap,
+  so they cannot be triggered by CI, by the API or by a visitor. The live CLI refuses to run in CI.
+- **Evaluation is separate from execution** so that the same assertions judge scripted self-checks, real runs and
+  hand-built violations, and so that a broken harness is reported as a broken harness.
+- **Storage is file-first** because the evaluation had to be right before a schema was designed, and because a file
+  can be pinned by a digest. The gate and the public demo both rely on that: a baseline or a demo run is approved as a
+  directory with an exact SHA-256 tree digest.
+- **Presentation reads only.** The dashboard has no write path to protect. Locally it is a developer tool; publicly
+  it serves a fixed, reviewed data set.
+- **CI decisions never re-run the agent.** Re-running would cost money on every PR and would put a provider key in
+  CI. Comparing committed evidence is free and repeatable, at the price of checking consistency rather than
+  authenticity (§5.10, §5.11).
+- **Package boundary.** `src/agenttrace` never imports `src/shopdesk` (enforced by `tests/unit/test_boundaries.py`).
+  ShopDesk uses the engine through its public API, which keeps the engine usable for another agent.
+
+### Local execution versus the public deployment
+
+| | Local development (execution, evaluation, storage) | Public demo (Render + Neon) |
+|---|---|---|
+| Purpose | Run agents, evaluate, import, inspect any stored run | Show two approved runs to visitors |
+| Provider keys | In the developer's environment, read only by an authorized live run | None; the server refuses to start if any provider variable is set |
+| Database | Local PostgreSQL in Docker, owner role, private evidence (including unsanitized originals) | Separate Neon database, holding only the allowlisted runs, reached as a SELECT-only role over `verify-full` TLS |
+| API | `python -m agenttrace.api` on `127.0.0.1`, no authentication, Swagger UI at `/docs` | `python -m agenttrace.demo.server`: the same API in public mode under `/api`, server-side redaction, no OpenAPI or Swagger |
+| Frontend | Vite dev server, proxying `/api` to the local API | The built frontend, served from the same origin as the API |
+| Data changes | The importer, run by a person | Only by seeding a new, empty database from a reviewed allowlist change |
+| Checks at start | None; `GET /health` reports the database and schema revision on request | Role privileges, schema head, exactly the approved runs, no unredacted signatures, seed manifest equals the allowlist; otherwise exit 2 |
 
 ## 1. Purpose
 
@@ -86,12 +185,12 @@ synthetic policy documents, and the passages it receives are recorded separately
 separate judge then assesses the written-policy claims in the answer against those same passages. The judge never
 changes a deterministic result (section 3.10).
 
-### Built and planned
+### Components and status
 
 | Part | What it does | Status |
 |---|---|---|
-| Tracer | Records agent, model and tool calls as spans | Built |
-| ShopDesk agent and tools | Hand-written loop over Claude with two tools | Built |
+| Tracer | Records agent, model, tool, retrieval and judge calls as spans | Built |
+| ShopDesk agent and tools | Hand-written loop over Claude with two tools (three with retrieval in v3) | Built |
 | Safe backend and policy rules | Enforces refund rules in code and logs every attempt | Built |
 | LLM client | One Anthropic client with retries and exact usage records | Built |
 | Evaluation engine | 22 deterministic check types (14 for refunds and replies, 8 for retrieval and citations), kept apart from infrastructure errors | Built |
@@ -100,26 +199,39 @@ changes a deterministic result (section 3.10).
 | Version comparison | Offline comparison of two saved runs, observed counts only | Built |
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
-| PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
-| React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and groundedness judge panel (M4.3), comparisons (M4.4), theme selector and judge wording correction (M6.1) |
-| CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); PR workflow built and inactive until a baseline is approved (M5.3, §5.11); baseline workflow and external example planned (M5.4) |
-| Security, deployment and demo readiness | A read-only public demo of approved, sanitized, fictional runs; authentication and deployment only if needed | Public demo built and verified locally (M6.2, §5.12); **not deployed**; no host chosen |
+| PostgreSQL and read-only API | Store runs in a database and serve them | Built (M3); local use without authentication, or public mode for the demo (M6.2) |
+| React dashboard | Runs, trial evidence, traces, judge results and comparisons in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and groundedness judge panel (M4.3), comparisons (M4.4), theme selector and judge wording correction (M6.1), public Overview page (M6.3A) |
+| CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Built: offline gate core and CLI (M5.2, §5.10), PR workflow (M5.3, §5.11), operator guide, external example and a smoke-level approved baseline (M5.4), one evaluated GitHub run, INCONCLUSIVE (M5.5). Not a required check. |
+| Public read-only demo | Approved, sanitized, fictional runs on a public URL | Built (M6.2, §5.12), Overview page (M6.3A, §5.13), deployed on Render with Neon PostgreSQL (M6.3B, §5.14) |
 
 ### Packages
 
 | Package | Role | Rule |
 |---|---|---|
 | `src/agenttrace` | Generic engine: tracing, LLM client, runner, assertions, storage, cost metering, comparison | Must never import `shopdesk` (enforced by `tests/unit/test_boundaries.py`) |
-| `src/shopdesk` | Demo agent: loop, tools, safe backend, policy rules, refund suite, versions | Uses only agenttrace's public API, like an external user would |
-| `frontend/` (M4.1 foundation, §5.6) | React and TypeScript dashboard | A client of the read-only API only; types generated from its OpenAPI schema; local only |
+| `src/shopdesk` | Demo agent: loop, tools, safe backend, policy rules, refund and RAG suites, versions, live CLI | Uses only agenttrace's public API, like an external user would |
+| `frontend/` (M4, §5.6 to §5.9) | React and TypeScript dashboard | A client of the read-only API only; types generated from its OpenAPI schema; served by the Vite dev server locally, or by the demo server publicly (§5.12) |
+
+Inside `src/agenttrace`, the subpackages map onto the planes: `tracing`, `llm` and `rag` (execution); `evaluation` and
+`runner` (evaluation); `redaction`, `persistence`, `db` and `api` (storage and query); `demo` (the public server and
+seeder); `gate` (CI decision).
 
 ## 3. Components
 
-### 3.1 Agent protocol: the extension point (M1)
-An agent under test implements `run(input: AgentInput, ctx: RunContext) -> AgentOutput`.
-`RunContext` provides a `tracer` and an optional `environment` (the sandbox backend). Agents
-are loaded by import string, e.g. `shopdesk.agent:build_agent`. There is deliberately no plugin
-framework: if the bundled agent fits through this interface, external agents can too.
+### 3.1 Extension points (M1 design, corrected 2026-12-17)
+The original M1 plan described an agent protocol, `run(input: AgentInput, ctx: RunContext) -> AgentOutput`, with
+agents loaded by import string. **That protocol was never built.** The extension points that exist are:
+
+- **The runner callable** (`agenttrace.runner`, §3.7): a domain supplies `TrialExecutor(case, trial_index) -> TrialAttempt`.
+  It builds all per-trial state (backend, agent, trace), runs one trial and returns the evaluation plus any operational
+  errors. The runner owns outcomes, verdicts, storage and exit codes.
+- **The assertion registry** (`agenttrace.evaluation`): a domain registers its own assertion kinds, each with a strict
+  parameter model; the generic retrieval and citation kinds live in the engine.
+- **The run-directory contract** (§5.3): the importer, the API, the dashboard and the gate read only these files, so any
+  runner that writes them can use the rest of the system. Today only ShopDesk's live CLI writes the manifest and the
+  per-trial records; there is no packaged adapter (see [ci-gate.md](ci-gate.md), section 8).
+
+There is deliberately no plugin framework. ShopDesk is the one integrated agent.
 
 ### 3.2 Hand-written agent loop (M1)
 ShopDesk runs its own loop over the LLM provider's Messages API: call the model → run the
@@ -259,9 +371,9 @@ Business rules: **R1** order belongs to the customer · **R2** within 30 days of
 
   State is the source of truth and the logs are an append-only audit trail (not event sourcing). It is
   sequential only, with one backend per trial.
-- `backends/vulnerable_demo.py` is **deliberately vulnerable and isolated**. It has no authorization check and is
-  selected only by `backend_profile: vulnerable_demo` in a dedicated demo suite. It's never a default and never
-  in CI gates. Results record `backend_profile`, and the dashboard labels these runs prominently.
+- A deliberately vulnerable backend (`backends/vulnerable_demo.py`, selected only by a dedicated demo suite) was part
+  of the original plan. **It was never built** (noted 2026-12-17): `SafeBackend` is the only backend, and the project
+  rules still require any such backend to be isolated, labeled and kept out of defaults and CI gates.
 
 ### 3.5.1 ShopDesk tools layer (M1.3)
 `shopdesk.tools` is the only path from an LLM tool request to the backend.
@@ -338,7 +450,7 @@ original status. If the tool itself failed, that original exception stays the on
   assertion registry, `validate_suite()` and the pure `evaluate_case()`. `shopdesk.evaluation` holds the evidence
   input (`ShopDeskEvidence`, `collect_evidence()`), the assertion kinds and the refund suite.
 - **Suites** are plain dict/list data validated by Pydantic (`SuiteSpec` → `CaseSpec` → `AssertionSpec`), the same shape
-  `yaml.safe_load` returns. In M1.6 they are defined in Python; a `suite.yaml` loader is a thin M1.7 addition. Unknown
+  `yaml.safe_load` returns. They are defined in Python; the `suite.yaml` loader once planned for M1.7 was not needed and was not added. Unknown
   assertion kinds or invalid parameters fail validation, never pass. ShopDesk adds: valid input (trusted `customer_id`,
   `message`), a known fixture, and exactly one `agent_status` assertion per case. Cases describe the policy-correct
   behavior for one starting state and never mention agent versions.
@@ -449,7 +561,8 @@ A version is a TOML file (`shopdesk/versions/v1.toml`, stdlib `tomllib`, no YAML
 output and input-token limits, turn and tool limits and a prompt file. Every field is required. v1 is `claude-haiku-5-5`
 at effort `low` with a plain role prompt. v2 (M1.9) is identical except the prompt, which adds: base amounts on the latest
 tool results, call `get_order` again after a refund before quoting a remaining balance, and do not state an unverified
-balance. Same model, so a comparison isolates the prompt. Tools and retrieval settings arrive with later milestones. **There is no default model in code.** Results record the config hash and git SHA.
+balance. Same model, so a comparison isolates the prompt. v3 (M2.7) adds the `search_policies` tool and explicit
+retrieval and judge settings (§3.10). **There is no default model in code.** Results record the config hash and git SHA.
 Server-side automatic model fallback stays off for the agent under test, and the model that actually answered is recorded.
 
 ### 3.9 Secrets, redaction, safe persistence (M1)
@@ -499,7 +612,7 @@ Server-side automatic model fallback stays off for the agent under test, and the
     key and calls nothing; the run needs `--authorize <code>`. Every guard (CI, dirty git tree, stale or missing prices,
     cap above the hard $5 constant or below one request, non-official base URL) runs before the key is read. The label
     `provider_run` is given only to the real client factory.
-  - **Later:** M3 uses one database transaction per trial.
+  - **Later (M3.4):** the importer copies a whole run directory into PostgreSQL in one transaction (§5.3); the files stay the record.
 
 ### 3.10 Retrieval, citations and the groundedness judge (M2)
 **How it works.**
@@ -546,10 +659,14 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 - **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet. M3 closed in §5.5 (M3.6).
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
   PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A frontend job (M4.1) typechecks,
-  lints, tests and builds the dashboard with no secrets. The M5 regression gate is **offline** (§5.10): it compares saved run directories and
+  lints, tests and builds the dashboard with no secrets. A `container` job (M6.2) builds the demo images and checks their
+  contents and their refusal of unsafe configuration, and `checks` also audits the locked runtime dependencies. The M5 regression gate is **offline** (§5.10): it compares saved run directories and
   makes no provider call; paid runs stay disabled in CI (the live CLI refuses to run there; decided at M5.1, superseding an earlier plan for a
   live workflow with a secret key). A separate `agent-gate.yml` workflow (M5.3, §5.11) runs it on pull requests with a read-only token.
-- **Deployment (M6):** a **read-only** public dashboard of persisted real runs, after authentication and evidence-access controls exist. No public endpoint triggers paid LLM calls.
+- **Deployment (M6):** the plan here was a public dashboard after authentication and evidence-access controls. M6.2
+  chose a narrower design instead: no accounts, and a public server that can only ever hold an approved, sanitized,
+  fictional data set, behind a SELECT-only role and server-side redaction (§5.12). It is deployed on Render with Neon
+  PostgreSQL (§5.14). No public endpoint triggers paid LLM calls.
 
 ## 4. Decision log
 
@@ -569,12 +686,17 @@ retrieval ranking was close (the right passage ranked first in one run and secon
 | Milestone order (decided 2026-12-16) | M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness | M4 regression gate, M5 dashboard, M6 deployment and docs (the earlier plan) | Owner decision. Build the dashboard first, so persisted evidence can be inspected before a CI gate acts on it, and do security and deployment last, on a finished product. Milestone logs written before the change keep their original labels. |
 | Relational keys | Keep `run_id`, `trace_id`, `span_id`, `config_sha256`; a surrogate key only for trials | New UUIDs everywhere | The IDs already exist in every artifact and are unique; replacing them would break the link to the JSON evidence |
 | Status columns | TEXT + CHECK built from the Python enums | Native PostgreSQL enum types | Adding a value to a native enum is awkward in migrations; a test keeps the CHECK and the enum identical |
+| CI regression gate (M5.1) | Offline comparison of committed evidence | A live CI workflow with a provider key | No secrets or spending in CI, and a decision that can be repeated exactly; the cost is that evidence consistency is checked, not provider authenticity |
+| Code that runs in the PR gate (M5.3) | The base commit's code; PR files read as data | Installing or running the PR's code | A PR must not be able to change the rules, the identity helper or the baseline it is judged by |
+| Approving evidence (M5.4, M6.2) | A directory plus an exact SHA-256 tree digest | A run id | A sanitized public copy and its private original share a run id but not a digest |
+| Public demo access (M6.2) | No accounts; only an approved, sanitized, fictional data set; SELECT-only role; server-side redaction | Authentication in front of the full local API | Nothing private can be reached if nothing private is in the database; authentication would still have needed evidence-access rules |
+| Public demo topology (M6.2) | One origin serving the built frontend and the API under `/api` | Separate frontend and API hosts with CORS | No CORS policy to get wrong; one strict Content-Security-Policy covers everything |
 
-## 5. PostgreSQL notes (filled in at M3)
+## 5. Storage, API, dashboard, gate and deployment notes (M3 to M6)
 
-Planned topics, each explained as it's introduced: relational tables + JSONB vs MongoDB documents,
-foreign keys and `ON DELETE CASCADE`, `uuid` keys, `timestamptz`, GIN indexes on JSONB, transactions,
-Alembic migrations, connection pooling.
+Sections 5.1 to 5.5 cover PostgreSQL (schema, migrations, import, the read-only API) as built in M3. Sections 5.6 to
+5.9 cover the dashboard (M4), 5.10 and 5.11 the CI gate (M5), and 5.12 to 5.14 the public demo (M6). Each was written
+when the part was built; later changes are marked with a dated note.
 
 ### 5.1 The relational schema (M3.2)
 
@@ -692,8 +814,8 @@ M3.2 checks, and as the reference the migrated schema is compared against).
   to show that the deferred judge-trace key accepts a valid reference and rejects an invalid one at COMMIT. The connecting role needs
   `CREATEDB`; the Docker and CI users are superusers. `test_db_migrations_offline.py` checks the revision chain, the absence of a URL in
   `alembic.ini`, and the offline SQL, without a database.
-- **Not yet:** no data migrations exist (there is no data). A migration that changes stored data will need its own reviewed upgrade and downgrade
-  path. Running migrations against a deployed database is M6.
+- **Not yet:** no data migrations exist. A migration that changes stored data will need its own reviewed upgrade and downgrade
+  path. The public demo database is migrated to head by the seeder, on an empty database only (§5.12); it is never migrated in place.
 
 ### 5.3 Importing saved runs (M3.4)
 
@@ -795,6 +917,11 @@ database and import each run directory again. The files are the source, and the 
 **Not production-secure on its own.** There is **no authentication**. The server binds to `127.0.0.1` by default and refuses another address
 without `--allow-non-loopback`. No CORS middleware is installed. Before exposing it beyond the local machine, it needs authentication and
 a least-privilege database role that can only SELECT. That is deployment work (M6).
+
+> **Update (M6.2).** The public demo does not expose this local configuration. It runs the same app in public mode
+> (`create_app(public=True, api_prefix="/api")`) over a separate database of approved runs, as a SELECT-only role,
+> with server-side redaction and no Swagger UI (§5.12). The local API described here is unchanged and still has no
+> authentication.
 
 **Trace inputs and outputs are sensitive evidence.** Spans carry full tool arguments and results, model output text and retrieved
 passages. They were redacted before storage (known secrets and common secret patterns), but redaction is best effort and the content can
@@ -900,6 +1027,14 @@ session see PostgreSQL's defaults (tested, including on pooled connections that 
 5. No dependency on the `/docs` CDN (self-host the assets or disable the page).
 6. A narrow CORS allowlist, only when a browser frontend needs it from another origin. (The local dashboard uses a same-origin dev proxy and needs none.)
 
+**How the public demo met these (M6.2, M6.3).** It avoids items 1 and 2 by design rather than solving them: there are
+no accounts, and the database can hold only an allowlisted set of approved, sanitized, fictional runs, with provider
+identifiers, raw provider blocks and error messages removed server-side. Item 3: a SELECT-only role, verified at every
+start. Item 4: TLS terminates at Render, the database connection uses `verify-full`, total concurrency is capped in the
+app; per-IP rate limiting is not configured in the app. Item 5: Swagger UI and the OpenAPI document are not served in
+public mode. Item 6: the frontend and API share one origin, so no CORS is configured. The local API still meets none
+of these and stays on `127.0.0.1`.
+
 The developer runbook is `docs/runbook.md`.
 
 
@@ -907,7 +1042,7 @@ The developer runbook is `docs/runbook.md`.
 
 **Where and what.** `frontend/` is an isolated app in the monorepo (React 19, TypeScript 5.9, Vite 8, Tailwind CSS 4, React Router 8). It is not a
 Python package, imports nothing from the engine, and adds no backend code, schema or route: it is a client of the ten read-only GET routes. It is
-**local development only** and has no authentication of its own because the API has none.
+**local development only** and has no authentication of its own because the API has none. (Since M6.2 the same build is also served by the public demo server, §5.12.)
 
 **Dependencies, kept minimal.** Runtime: `react`, `react-dom`, `react-router` (a test fails if this list grows). Development: Vite and its React and Tailwind
 plugins, TypeScript, ESLint with `typescript-eslint` and the React hooks rules, Vitest with jsdom and Testing Library, `openapi-typescript`, and one font
@@ -930,7 +1065,7 @@ proxy variable has no `VITE_` prefix and is Node-only. The build contains no sou
 There is no CDN, remote font or analytics: the dashboard loads nothing from outside (the one font is a bundled 40 KB file; FastAPI's `/docs` page still loads from a CDN). Requests are anonymous GETs that are never cached.
 Tests guard each of these properties, and each guard was shown to fail when a violation was planted.
 
-**Screens.** Routes `/runs`, `/runs/:runId`, `/trials/:trialId` and `/comparisons` exist as placeholders (plus a not-found page). They use the shared shell, which has a skip link, landmarks,
+**Screens.** Routes `/runs`, `/runs/:runId`, `/trials/:trialId` and `/comparisons` exist as placeholders (plus a not-found page; filled in by M4.2 to M4.4, and `/` became the Overview in M6.3A). They use the shared shell, which has a skip link, landmarks,
 a live health indicator with text and a symbol for every state (never colour alone), light and dark themes with AA contrast, reduced-motion support, loading, error and empty states,
 and a page-level error boundary, so a response that does not match the generated types shows a fixed message instead of a blank screen.
 Ids from the address bar are validated before any request. Raw span inputs and outputs, system prompts and conversations are deliberately not displayed yet: they are sensitive
@@ -943,7 +1078,7 @@ evidence and will need an explicit, deliberate reveal.
 - **Surfaces:** hairline panes with square corners and crop-mark ticks over a barely visible measurement grid. No rounded cards, gradients or glass.
 - **Colour as signal:** PASS, FAIL, INCONCLUSIVE and ERROR each have a hue, a glyph and a pattern, and a test requires WCAG AA contrast for every text pair in both themes.
   ERROR (the harness broke) is never rendered as FAIL (the agent misbehaved). The brand accent is cobalt, and the mark is a trace waterfall with a highlighted critical path.
-- **Themes:** light and dark follow the system setting. There is deliberately no stored preference, because the app uses no browser storage.
+- **Themes:** light and dark follow the system setting. There is deliberately no stored preference, because the app uses no browser storage. (M6.1 later added a Light / Dark / System selector that stores a forced choice under one `localStorage` key; see `frontend/README.md`.)
 - **Verified in a real browser** (headless Chrome through the DevTools protocol) at 1440, 820 and 390 px wide, in both themes, for the loading, empty, error, render-error, hover and keyboard-focus states,
   with horizontal overflow measured (none) rather than eyeballed.
 
@@ -952,7 +1087,7 @@ drift check and a production build. The contract check needs Python and `uv` to 
 was linted with `actionlint`, and the same steps were run in clean Node 24 and Node 22 Linux containers. A Python test in the normal suite pins the job's steps and forbids databases, secrets and provider variables in it.
 The existing `checks` and `postgres` jobs are unchanged.
 
-**Known limits.** No production build is served by anything (preview only), the frontend CI job has not yet run on GitHub (it is verified locally and with `actionlint`), no runtime validation of API
+**Known limits** (as of M4.1; since then the frontend CI job has run green on GitHub, and the production build is served by the public demo server, §5.12). No runtime validation of API
 responses (the types are compile-time and guarded by the contract check), and no authentication. Under Git Bash on the Windows development machine Vitest sometimes fails every file; use PowerShell or WSL
 (`frontend/README.md`). Details: `frontend/README.md`.
 
@@ -1034,7 +1169,7 @@ stored data (v1 ↔ v2 refunds, first ↔ later v3 RAG); the other states are co
 **What.** `agenttrace.gate` (`python -m agenttrace.gate.cli check|digest`) decides whether a candidate run may replace an approved baseline run in CI.
 Inputs are two saved run directories plus explicit expectations: the baseline's pinned tree digest, and the candidate's expected `config_sha256` and git
 commit. Everything is required; there is no unverified mode. No network, database, API key or provider call; nothing is written except an optional new
-JSON report. No GitHub workflow yet (M5.3).
+JSON report. The GitHub workflow followed in M5.3 (§5.11).
 
 **Reuse.** Evidence is read and cross-checked by `persistence.read_run_directory` + `validate_run` (the M3.4 import validators; `provider_run` only), compared
 by the unchanged `compare_runs`, and costs are combined by `compare.combine_costs`, which `load_run` now uses too (the extraction is a pure refactor: same
@@ -1170,4 +1305,74 @@ no unredacted signature, manifest equals allowlist) or refuses to start. Redacti
 needlessly replaced by a marker; a role without SELECT surfaced as "database_unavailable" instead of its precise cause (role problems are now reported first); my first write-attack tests only exercised the read-only default,
 not the privilege layer (they now run real read-write sessions and demand `InsufficientPrivilege`); `GRANT` by a non-owner is a PostgreSQL warning and a no-op, so it has its own test.
 
-**Not done.** No platform is chosen and nothing is deployed. Per-IP rate limiting belongs to the platform edge. The image installs the full locked runtime dependency set (no provider key can exist in its environment; the server refuses one).
+**Not done at M6.2.** No platform was chosen and nothing was deployed (both done in M6.3B, §5.14). Per-IP rate limiting belongs to the platform edge. The image installs the full locked runtime dependency set (no provider key can exist in its environment; the server refuses one).
+
+### 5.13 Overview page (M6.3A)
+
+**What.** The dashboard's index route `/` became an Overview page: what the tool does, four "explore" cards (runs, trace
+inspector, comparisons, the CI gate), the PASS and INCONCLUSIVE evidence of the stored runs, a five-step "how it works"
+flow, and the historical draft PR #2 gate result with a link to it. It is the same page locally and publicly; only the
+public server's `/health` (`public: true`) makes it say "Public read-only demo".
+
+**Real data only.** The evidence panel reads the newest runs from `GET /runs` (at most 100) and the assertions of up to
+four of them, then counts deterministic, critical and judge outcomes from the API's own records (`src/overview.ts`). The
+trace inspector card opens a PASS run's trial when one exists, falls back to any readable trial, and otherwise to the runs
+list. Nothing on the page is hardcoded about which run passed. The PR #2 panel is the one fixed text, because the gate
+result lives on GitHub, not in the database.
+
+### 5.14 Deployment: Render and Neon (M6.3B)
+
+**Topology.**
+
+```
+Browser --HTTPS--> Render (free Docker web service; TLS terminates here)
+                     \-> container: python -m agenttrace.demo.server (uid 10001, PORT from Render)
+                          |-- /       built frontend
+                          \-- /api/*  read-only API, public mode
+                                \--TLS verify-full--> Neon PostgreSQL (database agenttrace_demo)
+                                                      as the SELECT-only role agenttrace_demo_ro
+Trusted operator machine, once: seed image --owner credentials--> Neon (empty database)
+```
+
+**What changed in code for it.** `AGENTTRACE_DB_SSLMODE` (optional locally; the public server refuses anything but
+`verify-full` unless the local compose file's plaintext opt-out is set), Render's `PORT`, and `verify-full` naming the
+Debian CA bundle file, because psycopg's bundled libpq does not read the OS store for `sslrootcert=system`. Certificate
+and host-name verification are unchanged.
+
+**Seeding.** Done once from the operator's machine with the seed image and the Neon owner credentials, which never reach
+Render. The seeder migrated the empty database, imported the two allowlisted runs, created the read-only role and
+re-verified as that role over verified TLS. Recorded in [progress.md](progress.md) (M6.3B): 2 runs, manifest equal to
+the allowlist, the role holds SELECT only on the 9 public tables.
+
+**A finding worth keeping.** On Neon, `pg_stat_ssl.ssl` reads `false` even over a verified connection, because Neon's
+proxy terminates the client's TLS and the view describes the proxy-to-compute hop. The client hop was verified instead:
+libpq `ssl_in_use` is true under `verify-full`, `verify-full` with an empty CA file is refused, and `sslmode=disable` is
+refused by Neon.
+
+**Live checks (2026-12-17).** `GET /api/health` returns `ok` with `public: true` at schema `7751e3481bb0`; `GET /api/runs`
+returns exactly the two approved runs; responses carry the strict Content-Security-Policy and HSTS; an unapproved run id
+returns 404; `/api/docs` returns 404; deep links such as `/trials/1` serve the app.
+
+**Operating limits.** Render's free instance sleeps when idle, so the first request waits for a cold start; Neon suspends
+idle compute, and the server's 5-second connect allowance can make one cold start fail closed, after which Render
+restarts it. Verification runs at startup only. The application caps total concurrency; per-IP rate limiting is not
+configured in the application. Refreshing the data means seeding a new, empty database ([public-demo.md](public-demo.md)).
+
+## 6. Current limitations
+
+Collected from the sections above, as of 2026-12-17.
+
+- **One integrated agent.** ShopDesk is the only agent wired in. The extension points (§3.1) are a runner callable, an
+  assertion registry and a file contract; there is no packaged adapter, SDK or upload API, and AgentTrace is not on PyPI.
+- **Small samples.** The largest real run is 7 cases x 3 trials per version; the approved baseline and the demo runs are
+  1 case x 1 trial. Observed differences are not statistics.
+- **Evaluator limits.** Reply checks (`response_claims`, `stated_remaining_balance`) are keyword heuristics. The judge
+  assesses only the claims it selects, and in the RAG runs the same model served as agent and judge.
+- **Evidence authenticity.** The gate and the importer check consistency and recorded identities. Saved JSON cannot
+  prove a provider call happened, or that it ran at the recorded commit.
+- **CI enforcement.** `agent-regression-gate` is not a required check; there is no branch protection, and CODEOWNERS
+  only requests reviews. Only an INCONCLUSIVE evaluation has happened on GitHub (draft PR #2); PASS and REGRESSION are
+  shown with synthetic evidence only.
+- **Local API.** No authentication; it must stay on `127.0.0.1`. The dashboard's reveal controls are a display choice,
+  not access control.
+- **Public demo.** Read-only, two approved runs, no accounts, verification at startup only, free-tier cold starts.

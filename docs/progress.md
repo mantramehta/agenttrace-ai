@@ -40,15 +40,59 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5.4 | First GitHub run, baseline feasibility, operator guide, external example, smoke baseline approval | done; docs `d50dbc5`; smoke baseline (sanitized copy of `38028e82`, 1x1) approved in the baseline commit; **no evaluated GitHub run yet** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
 | M5.5 | First evaluated GitHub gate run (authentic candidate, draft PR #2) | done: gate evaluated on GitHub, **INCONCLUSIVE (exit 2)**, as designed; PR #2 retained as a draft (not merged); the `checks` test bug it exposed was fixed on main (`79094c1`) | 2026-12-17 | [M5.5 log](#m55--first-evaluated-github-gate-run) |
 | M5 | CI agent-regression gate (M5.1 to M5.5) | **complete** as an offline gate plus an evaluated GitHub fail-closed demonstration. **No evaluated PASS has been demonstrated on GitHub yet.** | 2026-12-17 | [M5 close-out](#m5-close-out) |
-| M6.1 | Frontend polish and correctness: Light/Dark/System theme, judge wording correction, runs-table sideways-scroll fix | done (not committed) | 2026-12-17 | [M6.1 log](#m61--frontend-polish-and-correctness) |
-| M6.2 | Secure public read-only demo: approved data allowlist, seeder, SELECT-only role checks, server-side redaction, same-origin server, container | done (not committed); verified locally in containers; **not deployed** | 2026-12-17 | [M6.2 log](#m62--secure-public-demo) |
-| M6.3B | Neon connected over verified TLS; approved demo evidence seeded; read-only role verified | done; **Render not deployed** | 2026-12-17 | [M6.3B log](#m63b--neon-seeded-and-verified) |
-| M6 | Security, deployment and demo readiness | in progress (M6.1 and M6.2 done; no host chosen, nothing deployed) | | |
+| M6.1 | Frontend polish and correctness: Light/Dark/System theme, judge wording correction, runs-table sideways-scroll fix | done, committed (`12c2dd9`), CI green | 2026-12-17 | [M6.1 log](#m61--frontend-polish-and-correctness) |
+| M6.2 | Secure public read-only demo: approved data allowlist, seeder, SELECT-only role checks, server-side redaction, same-origin server, container | done, committed (`355da41`), CI green; verified locally in containers; deployed later (M6.3) | 2026-12-17 | [M6.2 log](#m62--secure-public-demo) |
+| M6.3A | Public Overview page at `/` with real-data navigation | done, committed (`8d23337`), CI green; no separate log entry (see the commit message and [architecture §5.13](architecture.md#513-overview-page-m63a)) | 2026-12-17 | commit `8d23337` |
+| M6.3B | Neon connected over verified TLS; approved demo evidence seeded; read-only role verified | done; Render had not yet been deployed when this entry was written (see M6.3 close-out) | 2026-12-17 | [M6.3B log](#m63b--neon-seeded-and-verified) |
+| M6.3 | Public demo live on Render Free (Docker web service) with Neon Free PostgreSQL | **done**: deployed at https://agenttrace-ai.onrender.com from commit `47e1f936ef9ce15e127b3d34b5a61db27680e4b3` | 2026-12-17 | [M6.3 close-out](#m63-deployment-close-out) |
+| M6.4 | Portfolio documentation refinement (README, architecture, public demo, frontend README, CI gate guide, real screenshots) | **done**: documentation, real screenshots and the public-demo presentation are finished; documentation and screenshot assets only | 2026-12-17 | [M6.4 log](#m64--portfolio-documentation-refinement) |
+| M6 | Security, deployment and demo readiness | M6.1 to M6.4 done: a read-only public demo of approved data is deployed and documented. No authentication exists for the local API, which stays local | 2026-12-17 | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M6.3 deployment close-out
+
+**Date:** 2026-12-17. **URL:** https://agenttrace-ai.onrender.com. **Deployed commit:** `47e1f936ef9ce15e127b3d34b5a61db27680e4b3`. **Hosting:** Render Free (Docker web service) with Neon Free PostgreSQL (database seeded as recorded in M6.3B). Status: **M6.3 deployment complete.**
+
+**Observed by the owner in a public (Incognito) browser** (manual observation; not an automated test):
+- The Overview page loaded.
+- Both approved runs loaded.
+- Comparisons displayed the recorded differences between the runs.
+- The PASS trial's assertions were visible.
+- The trace inspector displayed LLM, tool and retrieval spans.
+- The API connected in public read-only mode.
+
+**Checked by automated or scripted means** (separate from the above; see the M6.4 log for the commands): CI at `47e1f93` (`checks`, `postgres`, `frontend`, `container` all passed); read-only HTTP checks of the live site (health, the two runs, security headers, 404 for an unapproved run and for `/api/docs`).
+
+**Not covered by either:** per-IP rate limiting (not configured), and anything after 2026-12-17. The free tiers sleep when idle, so a first request can be slow.
+
+## M6.4 — Portfolio documentation refinement
+
+**Status: done** (approved for close-out 2026-12-17; documentation, screenshots and deployment presentation finished). **Scope:** documentation and three screenshot assets only. `README.md` rewritten as a portfolio overview (then trimmed to about 1,800 words of prose); `docs/architecture.md` gains an "at a glance" section (five planes, a Mermaid diagram, local versus public deployment), sections 5.13 (Overview) and 5.14 (Render and Neon), a limitations summary, and corrections; `docs/public-demo.md`, `frontend/README.md` and `docs/ci-gate.md` aligned with the deployed system. Three real screenshots of the live public demo are in `docs/assets/` (Overview, Trace Inspector on the PASS trial, Comparisons of PASS baseline against INCONCLUSIVE candidate), captured with headless Chrome from https://agenttrace-ai.onrender.com only, 1440 px wide, about 50 KB each; they show only the fictional, sanitized data. The comment at the top of `.agenttrace/baselines.toml` said no suite was configured, which is false since the M5.4 approval (the `[suites.shopdesk-rag]` table is present); only the comment was corrected, no setting changed. No code, evidence, database or deployment change. No provider call.
+
+**Claims corrected (found by checking the code, not the older docs).**
+- Architecture §3.1 described an agent protocol (`run(AgentInput, RunContext)`, agents loaded by import string) that was never built. The real extension points are `TrialExecutor`, the assertion registry and the run-directory contract.
+- Architecture §3.5 described `backends/vulnerable_demo.py` and a dashboard label for it. The file does not exist; `SafeBackend` is the only backend.
+- A planned `suite.yaml` loader (§3.6), "tools and retrieval settings arrive later" (§3.8), and "M3 uses one transaction per trial" (§3.9; it is one per run) were stale.
+- "Not deployed / no host chosen" (architecture, public-demo), "frontend CI has not run on GitHub" (§5.6), "`/` redirects to `/runs`" and "no browser storage" (frontend README), and "judge results are advisory" (ci-gate) were stale.
+
+**Evidence (2026-12-17, Windows, at `47e1f93` plus these documentation edits).**
+```
+$ uv run pytest -q                                   1782 passed, 5 skipped, 190 deselected in 114.13s
+$ uv run pytest -m postgres --collect-only -q        190/1977 tests collected (not run locally; the CI postgres job passed at 47e1f93)
+$ uv run ruff check . / uv run ruff format --check . All checks passed! / 205 files already formatted
+$ npx vitest run   (frontend, PowerShell)            Test Files 26 passed (26), Tests 423 passed (423)
+$ gh run view (CI at 47e1f93)                        container success, postgres success, frontend success, checks success
+$ gh api .../branches/main/protection                404 "Branch not protected"
+$ gh pr view 2                                       OPEN, draft
+$ uv run python -m shopdesk.evaluation.cli           trials 7/7 | passed 7 ... exit 0 (verdict PASS)   (scripted, no model)
+$ uv run python -m agenttrace.gate.cli check (committed baseline vs evidence/demo candidate, expected config 0d1ed80e..., git 0bea95a...)
+  AGENTTRACE GATE: INCONCLUSIVE (exit 2) ... INCONCLUSIVE CANDIDATE_TRIALS_ERRORED   (matches the PR #2 GitHub result)
+```
+Live demo (read-only GETs): `/api/health` `{"status":"ok","database":"ok","schema_revision":"7751e3481bb0",...,"public":true}`; `/api/runs` total 2 (`a510c6f8` INCONCLUSIVE, `38028e82` PASS); the comparison endpoint returns both runs (candidate groundedness `error`, every other assertion passed on both sides); `content-security-policy: default-src 'none'; ...` and `strict-transport-security: max-age=31536000` present; `/api/docs` 404; `/api/runs/run-20261211t045133z-61883e0c` (a private refund run) 404; `/`, `/trials/1`, `/trials/2`, `/runs/<baseline>` and the comparison deep link 200.
 
 ## M6.3B — Neon seeded and verified
 

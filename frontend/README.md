@@ -1,9 +1,21 @@
-# AgentTrace frontend (M4: runs, trial evidence, trace inspector, groundedness judge, comparisons)
+# AgentTrace frontend
 
+The AgentTrace dashboard: Overview, runs, trial evidence, trace inspector, groundedness judge and comparisons.
 React + TypeScript + Vite + Tailwind CSS. It reads the **read-only** AgentTrace API and nothing else.
 
-> **Local development only.** The API has no authentication, and trace evidence is sensitive. Do not
-> deploy, tunnel or share this app or the API. See [docs/runbook.md](../docs/runbook.md#security-limitations).
+The same build runs in two configurations:
+
+| | Local development | Public demo |
+|---|---|---|
+| Served by | `npm run dev` (Vite, `127.0.0.1:5173`), proxying `/api` to the local API | `python -m agenttrace.demo.server`, same origin as the API |
+| Data | Your development database, including private evidence | Two approved, sanitized, fictional runs only |
+| Footer and rail | "Local development only" | "Public read-only demo of fictional ShopDesk data" (shown when `/health` reports `public: true`) |
+| Live | | https://agenttrace-ai.onrender.com ([docs/public-demo.md](../docs/public-demo.md)) |
+
+> **The local setup is for local development only.** The local API has no authentication, and trace evidence is
+> sensitive. Do not deploy, tunnel or share the local app or API. See [docs/runbook.md](../docs/runbook.md#security-limitations).
+> The public demo is a separate, hardened configuration over approved data, described in
+> [docs/public-demo.md](../docs/public-demo.md).
 
 ## Run it (three terminals, repository root for the first two)
 
@@ -65,7 +77,7 @@ deprecated).
 
 | Path | Screen |
 |---|---|
-| `/` | redirects to `/runs` |
+| `/` | **Overview:** what the tool does, links to explore, evidence counted from the stored runs, how it works, and the PR #2 gate example (M6.3A) |
 | `/runs` | **Runs:** filterable, sortable, paginated table of stored evaluation runs |
 | `/runs/:runId` | **Run details:** verdict, cost, identity, trials needing attention, every case and trial (invalid ids make no request) |
 | `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order, the **groundedness judge** panel and the **trace inspector** |
@@ -157,14 +169,15 @@ A precision-instrument / engineering-console look, deliberately not a generic Sa
 - **Typography:** readability first. The system sans carries titles, navigation, labels and prose. JetBrains Mono (variable, OFL licence, self-hosted: one 40 KB
   Latin file, no CDN) is kept for data: ids, metrics, timestamps, status codes, code and error codes, with tabular figures. The brand wordmark is also mono. The font is
   a build-time dev dependency (Vite bundles it), so the runtime dependency list is unchanged.
-- **Layout:** a left console rail (indexed channels `01 RUNS`, `02 COMPARISONS`, the link lamp and the local-only mode readout) on wide screens, and a compact top
+- **Layout:** a left console rail (indexed channels `00 OVERVIEW`, `01 RUNS`, `02 COMPARISONS`, the link lamp and a mode readout: local or public demo) on wide screens, and a compact top
   bar with tab navigation on small ones. Above the page, a **telemetry strip** shows the last real API request: method, path, status and measured latency
   (the health poll is deliberately not shown). Nothing in it is decoration.
 - **Surfaces:** hairline-ruled panes with square corners, crop-mark ticks (drawn with gradients, brightening on hover) and a ruled header strip with an index tag,
   over a barely visible measurement grid. No rounded cards, gradients or glass effects.
 - **Result colours:** each of PASS, FAIL, INCONCLUSIVE and ERROR has a hue, a glyph and a pattern (INCONCLUSIVE is ruled, ERROR is hatched), so none relies on colour
   alone. ERROR means the harness broke and is never shown as FAIL. The brand accent is cobalt; the mark is a trace waterfall with a highlighted critical path.
-- **Themes:** light (warm paper and concrete) and dark follow the system setting; there is deliberately no stored preference (the app uses no browser storage).
+- **Themes:** light (warm paper and concrete) and dark. A Light / Dark / System selector (M6.1) stores a forced choice under one `localStorage` key
+  (`agenttrace.theme`); System stores nothing and follows the OS live. A tiny same-origin script applies a stored choice before first paint.
   `tests/contrast.test.ts` reads the real stylesheet and requires WCAG AA contrast for every text pair in both themes.
 - **Motion:** purposeful and small: a recessed nav hover with an accent rule, a slow breathing link lamp while connected, a signal sweep while loading. All of it
   stops under `prefers-reduced-motion`.
@@ -173,14 +186,15 @@ A precision-instrument / engineering-console look, deliberately not a generic Sa
 
 ## Security posture
 
-- No secrets reach the browser: the app reads no `import.meta.env`, `process.env`, cookies or storage, and Vite is configured with
-  `envDir: false`, so no `.env` file is ever loaded. Tests fail if that changes.
+- No secrets reach the browser: the app reads no `import.meta.env`, `process.env` or cookies, and Vite is configured with
+  `envDir: false`, so no `.env` file is ever loaded. The only browser storage is the theme key, used only in `src/theme.ts`. Tests fail if that changes.
 - No external assets: no CDN, no analytics, no remote fonts (the one font is bundled from `node_modules`). (Unlike FastAPI's `/docs` page, which loads from a CDN.)
 - No raw HTML injection (`dangerouslySetInnerHTML` is banned by a test), no source maps in the build.
 - Recorded span input and output (system prompts, conversations, tool arguments, model output, `provider_raw` reasoning blocks) and judge claim text
   are shown only after a deliberate reveal, rendered as text, and hidden again on another selection. **This is a display choice, not access control:** the
-  browser already received the data, and the API returns it to anyone who can reach it. Before any non-local use, authentication, authorization and
-  evidence-access controls are required (see the runbook's security limitations).
+  browser already received the data, and the API returns it to anyone who can reach it. Locally, that is why the API must stay on `127.0.0.1`
+  (see the runbook's security limitations). The public demo instead limits what the database can contain and redacts provider metadata
+  server-side ([docs/public-demo.md](../docs/public-demo.md)), with a strict Content-Security-Policy that allows only same-origin scripts, styles and requests.
 
 ## Layout
 
@@ -190,6 +204,6 @@ frontend/
   scripts/                dump_openapi.py (prints the schema), api-types.mjs (generate / check)
   src/api/                schema.d.ts (generated), types.ts, client.ts, telemetry.ts, errors.ts, useApi.ts, health.tsx
   src/components/         Layout (rail, telemetry strip), Logo, Panel, VerdictChip, HealthIndicator, StateViews, PageHeader, RouteErrorBoundary
-  src/pages/              the five screens
+  src/pages/              Overview, Runs, Run details, Trial details, Comparisons, Not found
   tests/                  node-side tests: proxy validation, colour contrast and security guards
 ```

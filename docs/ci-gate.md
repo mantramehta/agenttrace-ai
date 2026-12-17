@@ -29,7 +29,7 @@ A gate decision is only as broad as the baseline it compares against. Read it as
 - **Coverage is the baseline's coverage.** A baseline of one case and one trial can only detect a change in that one trial. Any other behaviour is untested. The guide's example baseline (`shopdesk-rag`, 1 case x 1 trial) is a **smoke-level** baseline: it demonstrates that the gate works end to end, nothing more.
 - **A few trials cannot establish reliability.** LLM output varies run to run, so an observed difference is not proof of a regression and a clean result is not proof of an improvement or of safety.
 - **A comprehensive regression suite** needs every case you care about, several trials per case, an evaluation (assertions and judge) that is not routinely inconclusive, and re-approved baselines when the evaluation changes. None of this is provided by default.
-- **Judge results are advisory.** A judge failure never counts as a proven failure of a business rule on its own; under the default policy it needs human review.
+- **Judge results need review, not trust.** The judge is one non-critical assertion: it counts toward a trial's outcome, but a judge-only failure never counts as a proven failure of a business rule, and under the default policy more judge-only failures than the baseline make the result INCONCLUSIVE for human review. An invalid judge response makes the trial errored (draft PR #2 is an example).
 
 ## 2. Results
 
@@ -139,7 +139,7 @@ The gate blocks merging only if `agent-regression-gate` is a **required status c
 
 Neither is configured in this repository. Recommended order:
 1. Approve a baseline.
-2. Confirm on a real PR that the gate evaluates it.
+2. Confirm on a real PR that the gate evaluates it (done: draft PR #2, INCONCLUSIVE).
 3. Make `agent-regression-gate` required.
 4. Require code-owner review once there is a second reviewer.
 

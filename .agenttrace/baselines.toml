@@ -5,8 +5,9 @@
 # reviewed and merged. Format: src/agenttrace/gate/pr_config.py. Procedure: docs/architecture.md
 # section 5.11.
 #
-# BOOTSTRAP STATE: no suite is configured, because no baseline has been approved yet. Until one is,
-# the gate reports every PR as NOT EVALUATED (inactive). That is never a pass.
+# STATE: one baseline is approved (suite shopdesk-rag, below). A PR that supplies no candidate evidence
+# and changes no evidence-required path is reported NOT EVALUATED (not_required), which is never a pass.
+# With no suite configured, every PR would be NOT EVALUATED (inactive).
 
 schema_version = 1
 

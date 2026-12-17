@@ -2,7 +2,9 @@
 
 A safe, read-only, explorable demonstration of AgentTrace on **approved, sanitized, fictional** ShopDesk data. It is a portfolio demo, not a product: there are no accounts, no uploads, no evaluation and no provider calls.
 
-> **Status (M6.2):** built and verified locally in containers. **Not deployed.** No hosting platform has been chosen and no resource has been created. See [Deployment requirements](#deployment-requirements).
+> **Status: deployed** at **https://agenttrace-ai.onrender.com** (Render free Docker web service, Neon PostgreSQL). Built and verified locally in containers in M6.2, the Overview page added in M6.3A, Neon seeded and verified in M6.3B. Live checks are in [Deployment status](#deployment-status).
+>
+> This page is about the **public demo only**. The local API and dashboard are a different configuration: no authentication, owner database role, private evidence. They must stay on `127.0.0.1` ([runbook](runbook.md#security-limitations)).
 
 ## What a visitor sees
 
@@ -13,22 +15,26 @@ Two **smoke-level** runs of the ShopDesk RAG suite (one case, **one trial** each
 | `run-20261214t120914z-38028e82` | **PASS** | The approved baseline: the agent answered correctly and the groundedness judge found its claims supported. |
 | `run-20261217t025934z-a510c6f8` | **INCONCLUSIVE** | A later candidate: the agent behaved correctly (14 of 14 deterministic checks passed, including 3 critical), but the judge's response was invalid (a quoted claim was not in the answer), so the trial is **ERRORED** and the run INCONCLUSIVE. The gate refusing to approve this is the point. |
 
-**What this does not show.** One trial cannot establish reliability: LLM output varies, and these runs demonstrate how the platform works, not that an agent is safe. Saved JSON does not authenticate that a provider call happened. The footer of the public app says so.
+Start at the [Overview](https://agenttrace-ai.onrender.com/), then open the [candidate run](https://agenttrace-ai.onrender.com/runs/run-20261217t025934z-a510c6f8) and its trial (assertions, judge panel, trace inspector), and the [comparison](https://agenttrace-ai.onrender.com/comparisons?baseline=run-20261214t120914z-38028e82&candidate=run-20261217t025934z-a510c6f8) of the two runs. The candidate is the evidence evaluated on [draft PR #2](https://github.com/mantramehta/agenttrace-ai/pull/2).
+
+**What this does not show.** The candidate's INCONCLUSIVE is an evaluator problem (an invalid judge response), not a business-rule regression. One trial cannot establish reliability: LLM output varies, and these runs demonstrate how the platform works, not that an agent is safe. Saved JSON does not authenticate that a provider call happened. The footer of the public app says so.
 
 ## Architecture
 
 ```
-Browser ──HTTPS──▶ platform edge (TLS; optional per-IP rate limit)
+Browser ──HTTPS──▶ platform edge: Render (TLS terminates here)
                      └▶ one container: python -m agenttrace.demo.server
                           ├── /       the built frontend (index.html for client-side routes)
                           └── /api/*  the existing read-only API, in public mode
-                                 └──▶ demo PostgreSQL: private network, NO public port,
-                                      its own database, SELECT-only role
+                                 └──TLS verify-full──▶ demo PostgreSQL (Neon): its own database,
+                                      reached as the SELECT-only role
 One-off, trusted operator:  approved evidence dirs ──▶ python -m agenttrace.demo.seed ──▶ demo database
                             (owner credentials; never in the public server's environment)
 ```
 
 The frontend and the API share **one origin**, so no CORS is configured or needed. The database is separate from the development database, which holds private evidence (including unsanitized originals).
+
+The local container setup below keeps the database on a private network with no published port. Neon is a managed service reachable over the internet, so in the deployment the protections are the SELECT-only role, `verify-full` TLS and Neon's own authentication, not network isolation.
 
 ## Controls
 
@@ -118,17 +124,23 @@ The dataset changes only through a **reviewed change to the allowlist**.
 | API | At `/`, Swagger UI at `/docs`, raw evidence | At `/api`, no OpenAPI or Swagger, server-side redaction |
 | Footer | "Local development only" | "Public read-only demo of fictional ShopDesk data" |
 | Configuration | Unchanged by M6.2 | Refuses unsafe configuration |
+| Authentication | None; keep it on `127.0.0.1` | None by design; only approved public data is reachable |
 
-## Deployment requirements
+## Deployment status
 
-Not done yet; each needs a decision.
+Deployed on Render (free Docker web service) with Neon PostgreSQL. How each original requirement was met:
 
-- A container host with **HTTPS** (TLS terminates at the platform; the server sends HSTS), and a **private** PostgreSQL instance with no public port, in its own database.
-- A one-off seeding job run from a trusted machine with the owner credentials, against an empty database.
-- The public service configured with only the read-only role and no provider keys.
-- **Per-IP rate limiting at the edge** if the platform offers it. The app limits total concurrency but cannot trust client addresses behind a proxy.
-- Log handling: the access log records method, path and status. Paths contain only public ids.
-- A pre-launch check against the live URL: headers, an unknown or private run id returns 404, the redaction sweep, and the footer wording.
+| Requirement | State |
+|---|---|
+| A container host with **HTTPS** | Render; TLS terminates at the platform and the server sends HSTS |
+| PostgreSQL in its own database | Neon database `agenttrace_demo`, reached with `verify-full` TLS. It is a managed service, not a private network (see [Architecture](#architecture)) |
+| A one-off seeding job from a trusted machine, against an empty database | Done (M6.3B): 2 runs seeded, read-only role created and verified as that role; the owner credentials never reached Render |
+| The public service holds only the read-only role and no provider keys | Required by the server, which refuses to start otherwise |
+| **Per-IP rate limiting at the edge** | Not configured in the application. The app caps total concurrency but cannot trust client addresses behind a proxy |
+| Log handling | The access log records method, path and status; paths contain only public ids |
+| A check against the live URL | Done 2026-12-17, below |
+
+**Live checks (2026-12-17).** `GET /api/health`: `status ok`, `database ok`, schema `7751e3481bb0`, `public: true`. `GET /api/runs`: exactly the two approved runs (PASS and INCONCLUSIVE). Page responses carry the Content-Security-Policy (`default-src 'none'` ...) and `Strict-Transport-Security`. An unapproved run id (a private refund run) returns 404. `/api/docs` returns 404. Deep links (`/runs/<id>`, `/trials/1`, `/comparisons?...`) serve the app.
 
 ## Remaining limits
 
@@ -139,7 +151,7 @@ Not done yet; each needs a decision.
 
 ## Render (free Docker web service) + Neon (free PostgreSQL): manual setup
 
-Prepared, not performed. The public server needs `AGENTTRACE_DB_SSLMODE=verify-full` and refuses
+This is the procedure used for the current deployment (seeding recorded in [progress.md](progress.md), M6.3B). The public server needs `AGENTTRACE_DB_SSLMODE=verify-full` and refuses
 to start without it (only the local compose file opts out). It binds `0.0.0.0` and uses Render's
 `PORT`.
 
@@ -191,7 +203,7 @@ to start without it (only the local compose file opts out). It binds `0.0.0.0` a
    | `AGENTTRACE_DB_SSLMODE` | `verify-full` |
 
    Do not set `PORT` (Render does) or `AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB`.
-4. **Check the live URL** (see "Deployment requirements"): headers, an unknown run id gives 404,
+4. **Check the live URL** (see [Deployment status](#deployment-status)): headers, an unknown run id gives 404,
    and the footer says "Public read-only demo".
 
 Known limits of the free tiers: Render spins the service down when idle and the first request
