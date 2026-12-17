@@ -2,6 +2,7 @@
 const RUN_ID_PATTERN = /^run-\d{8}t\d{6}z-[0-9a-f]{8}$/;
 
 export const routes = {
+  overview: () => "/",
   runs: () => "/runs",
   run: (runId: string) => `/runs/${encodeURIComponent(runId)}`,
   trial: (trialId: number) => `/trials/${trialId}`,

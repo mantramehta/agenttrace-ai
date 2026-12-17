@@ -9,6 +9,7 @@ import { ThemeSelector } from "./ThemeSelector";
 
 // `also`: other URL prefixes that belong to the same section (a trial is part of Runs).
 const NAV = [
+  { to: routes.overview(), also: [], index: "00", label: "Overview", hint: "Start here" },
   { to: routes.runs(), also: ["/trials"], index: "01", label: "Runs", hint: "Evaluations" },
   { to: routes.comparisons(), also: [], index: "02", label: "Comparisons", hint: "A against B" },
 ];
@@ -100,7 +101,7 @@ export function Layout() {
 
       {/* One landmark, two shapes: a top bar on small screens, the console rail from lg up. */}
       <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-line bg-surface px-4 py-3 lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto lg:flex-col lg:items-stretch lg:gap-0 lg:border-b-0 lg:border-r lg:px-5 lg:py-6">
-        <Link to={routes.runs()} className="order-1 flex items-center gap-3 lg:mb-8">
+        <Link to={routes.overview()} className="order-1 flex items-center gap-3 lg:mb-8">
           <LogoMark />
           <Wordmark />
         </Link>

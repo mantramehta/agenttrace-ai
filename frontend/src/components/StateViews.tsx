@@ -15,14 +15,14 @@ function describe(error: ApiError): { code: string; title: string; hint: string 
     return {
       code: "ERR_UNREACHABLE",
       title: "Cannot reach the API",
-      hint: "Start it with `uv run --env-file .env python -m agenttrace.api`, then retry.",
+      hint: "The API is not answering. Try again in a moment. If you run AgentTrace locally, start it with `uv run --env-file .env python -m agenttrace.api`.",
     };
   }
   if (error.databaseUnavailable) {
     return {
       code: "ERR_DATABASE",
       title: "Database unavailable",
-      hint: "Start PostgreSQL with `docker compose up -d --wait`, then retry.",
+      hint: "The database is not answering. Try again in a moment. If you run AgentTrace locally, start PostgreSQL with `docker compose up -d --wait`.",
     };
   }
   if (error.notFound) return { code: "ERR_NOT_FOUND", title: "Not found", hint: error.message };

@@ -111,11 +111,11 @@ describe("Runs, Run details and Trial details work as one flow", () => {
 });
 
 describe("routes", () => {
-  it("redirects / to the runs dashboard", async () => {
+  it("shows the Overview at / instead of redirecting (M6.3A)", async () => {
     api();
     renderApp("/");
-    expect(await heading("Runs")).toBeTruthy();
-    expect(screen.getByTestId("location").textContent).toBe("/runs");
+    expect(await heading("AgentTrace")).toBeTruthy();
+    expect(screen.getByTestId("location").textContent).toBe("/");
   });
 
   it("runs: an unreachable API shows the error state and the connection banner", async () => {

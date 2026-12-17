@@ -87,8 +87,14 @@ describe("application code", () => {
     }
   });
 
+  // The one exception to "no external host": src/links.ts, which names this project's own GitHub repository for
+  // ordinary links a visitor may follow. Nothing in it is fetched or embedded (see the next two tests).
+  const LINKS_MODULE = "src/links.ts";
+  const isLinksModule = (path: string) => relative(root, path).replaceAll("\\", "/") === LINKS_MODULE;
+
   it("names no external host: assets and APIs are local (no CDN, no fonts, no analytics)", () => {
     for (const path of [...app, join(root, "index.html")]) {
+      if (isLinksModule(path)) continue;
       expect(readFileSync(path, "utf8"), relative(root, path)).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost|www\.w3\.org\/2000\/svg)/);
     }
     // The only classic script is the same-origin theme initializer; everything else is a module.
@@ -104,6 +110,21 @@ describe("application code", () => {
     expect(code.match(/setAttribute\(/g)).toHaveLength(1);
     expect(code).not.toMatch(/fetch|XMLHttpRequest|sendBeacon|eval|Function\(|import|document\.(write|cookie)|innerHTML|https?:|setItem|removeItem|location|\.src\b/);
     expect(script.length).toBeLessThan(1000);
+  });
+
+  it("limits the external addresses to this project's own GitHub repository, as links only", () => {
+    const text = read(LINKS_MODULE);
+    const urls = text.match(/https?:\/\/[^\s"'`]+/g) ?? [];
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) expect(url, url).toMatch(/^https:\/\/github\.com\/mantramehta\/agenttrace-ai(\/|$)/);
+    expect(text).not.toMatch(/\.(js|css|woff2?|png|svg|jpg)(\b|$)|cdn|analytics|fonts\./i); // never an asset or a tracker
+    // Where the addresses are used: only as an anchor's href, never fetched, never embedded.
+    for (const path of app) {
+      const code = readFileSync(path, "utf8");
+      if (isLinksModule(path) || !/GATE_EXAMPLE_URL|GATE_DOCS_URL|REPO_URL/.test(code)) continue;
+      expect(code, relative(root, path)).not.toMatch(/fetch\(|<(img|script|iframe|link|embed|object|video|audio)\b|src=|new URL\(/);
+      expect(code, relative(root, path)).toContain('rel="noopener noreferrer"');
+    }
   });
 
   it("calls fetch in exactly one module, the typed client", () => {
