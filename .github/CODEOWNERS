@@ -1,0 +1,22 @@
+# Review routing for the files that decide what the agent regression gate trusts (M5.3).
+#
+# CODEOWNERS only REQUESTS reviews. It enforces nothing until branch protection or a ruleset
+# requires code-owner review on main, and someone other than a PR's author is an eligible owner.
+# Neither is configured here (see docs/architecture.md section 5.11).
+
+# CI definitions, including the regression gate workflow, and this file
+/.github/ @mantramehta
+
+# The baseline pointer and all committed evidence (approved baselines and candidates)
+/.agenttrace/ @mantramehta
+/evidence/ @mantramehta
+
+# The gate itself and the evaluation code whose results it compares
+/src/agenttrace/gate/ @mantramehta
+/src/agenttrace/evaluation/ @mantramehta
+/src/agenttrace/runner/ @mantramehta
+/src/agenttrace/persistence/ @mantramehta
+
+# ShopDesk evaluation configuration: suites, assertions, versions and prompts
+/src/shopdesk/evaluation/ @mantramehta
+/src/shopdesk/versions/ @mantramehta

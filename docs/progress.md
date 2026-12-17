@@ -35,13 +35,88 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M4.3 | Trace and span inspector, advisory judge panel | done after a privacy review, committed (`c579aa5`), CI green | 2026-12-16 | [M4.3 log](#m43--trace-inspector-and-advisory-judge-panel) |
 | M4.4 | Run comparisons and regression analysis | done, committed, CI green. **M4 is functionally complete for local use, pending the final dashboard review.** | 2026-12-16 | [M4.4 log](#m44--comparisons-and-regression-analysis) |
 | M5.1 | CI regression gate architecture and policy (design only) | done; approved with binding corrections | 2026-12-16 | proposal reviewed in session; corrections applied in M5.2 |
-| M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done (not committed) | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
+| M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done, committed (`80991d7`), CI green | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
+| M5.3 | PR regression gate workflow (`agent-gate.yml`, `agenttrace.gate.pr`) | done (not committed); installed but **inactive** until a baseline is approved (M5.4) | 2026-12-17 | [M5.3 log](#m53--pr-regression-gate-workflow) |
 | M6 | Security, deployment and demo readiness | not started | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M5.3 — PR regression gate workflow
+
+**Scope:** `.github/workflows/agent-gate.yml`; `agenttrace.gate.pr` (states, outputs, CLI), `agenttrace.gate.pr_config` (baseline pointer, safe paths),
+`agenttrace.gate.lineage` (read-only git rules); `shopdesk.versions.identity` (configuration identities); the bootstrap pointer `.agenttrace/baselines.toml`
+(no suite); `.github/CODEOWNERS`; tests; docs (architecture §5.11). **Unchanged:** the M5.2 gate policy and comparison rules, `ci.yml`, API, schema, frontend,
+dependencies, stored runs. No baseline or candidate evidence is committed; no branch protection changed; no Anthropic or Voyage call. Not committed.
+
+**Key decisions.** Trusted code, pointer and baseline from the PR **base** sha; candidate evidence and history from the PR **head** sha (never the merge
+commit), in separate checkouts. No PR code runs: the base commit's identity helper hashes the PR's version files as data. The version under test is named by the trusted pointer. Lineage
+rules L1–L5 tie the recorded commit to the PR history, allow only evidence changes after it, and refuse base-branch drift on evidence-required paths.
+Without an approved suite the gate is `inactive` (exit 0, "NOT EVALUATED"); `not_required` likewise; neither is ever shown as a pass.
+
+**Evidence (2026-12-17, local, Windows unless stated).**
+```
+$ uv run pytest -q                                   1634 passed, 4 skipped, 136 deselected   (1562 before; +72; the 4 skips are symlink tests)
+$ uv run --env-file .env pytest -m postgres -q       136 passed
+$ uv run ruff check . / ruff format --check .        All checks passed! / 190 files already formatted
+$ uv lock --check                                    Resolved 41 packages (no dependency change)
+$ uvx pyright (new modules and tests)                0 errors, 0 warnings, 0 informations
+$ uvx --from actionlint-py actionlint (1.7.12)       no problems (ci.yml and agent-gate.yml)
+$ uvx zizmor --offline --persona=auditor (1.33.1)    No findings
+Linux container (python3.12-bookworm): PR gate, identity, workflow, gate and CI tests   149 passed, 0 skipped
+```
+actionlint first found a real YAML error (an unquoted ": " in a step name) that the text-based policy test had missed; fixed, and the policy test now checks
+for it. zizmor's one informational finding (an unnamed job) was fixed with `name: agent-regression-gate` (the check name is unchanged).
+
+**Workflow simulation (Linux container).** The workflow's own `run:` steps, read from `agent-gate.yml`, executed with `bash -e`, its `if:` conditions and
+working directories, against six synthetic PR repositories (real `git clone` checkouts at the base and head shas; synthetic run directories only):
+inactive → success, NOT EVALUATED; base predating the gate → success, NOT EVALUATED, tools not run; PASS → success; REGRESSION → failure (exit 1);
+missing evidence → failure (`CANDIDATE_REQUIRED`, exit 3); stale evidence → failure (`CHANGES_AFTER_EVALUATED_COMMIT`, exit 3). Every run wrote the step
+summary and listed the artifact files (status, summary, gate report; 14 days).
+
+**Tests bite.** 15 deliberate bugs planted one at a time (bytecode caches cleared, files restored byte-for-byte), all caught: L1–L5 each disabled; candidate
+checkout not verified; pointer read from the PR head; missing evidence not required; `not_required` headlined PASS; missing identities ignored; ambiguous
+candidates accepted; run-id/directory mismatch accepted; untrusted paths not sanitized. Two were first MISSED and the gaps closed: base-commit presence
+(new shallow-checkout test) and symlinked path components (the test symlink escaped the root, so the escape check hid the gap; a new in-root alias test;
+verified on Linux, where symlink tests run).
+
+**Historical runs.** All 64 files under `runs/` byte-identical to the pre-M5.2 snapshot.
+
+**Limitations.** Offline evidence is not proof of a provider execution. A PR that changes identity computation cannot be gated by its own evidence (fails closed). The workflow file of a
+`pull_request` run comes from the PR, and CODEOWNERS enforces nothing until branch protection requires code-owner review. The gate is inactive until M5.4
+approves a baseline; even then it blocks merging only once made a required check.
+
+### M5.3 review corrections (2026-12-17)
+
+**1. Trusted configuration hashing.** The identity helper now runs from the trusted base checkout (`--root ../candidate --versions-dir
+src/shopdesk/versions`) and reads the PR's version and prompt files as data: plain relative directory, no symlinks on the way or inside, regular files
+under 256 KiB, plain prompt names; anything else is an error entry or exit 2 (fail closed). The workflow no longer installs or runs the PR environment at
+all, and the policy test rejects any step that runs in the PR checkout. Malicious-helper tests: a PR that replaces `shopdesk/versions/identity.py` and
+`__init__.py` with code that would write a marker file and print a fabricated hash, and records that hash in its candidate, gets the real hash from the
+trusted helper and `CANDIDATE_CONFIG_MISMATCH` (exit 3); the marker never appears (unit test and Linux workflow simulation).
+
+**2. Bootstrap and not-evaluated states.** `status.json` gains `result` (PASS only for an evaluated pass, NOT_EVALUATED for inactive and not_required),
+enforced by a validator; the summary leads with "Result: …", marks "Evaluated PASS", and warns that a green check from an unevaluated run is not an
+evaluation; the report's limitations say the same. Every configured approved baseline is now validated on every run (path, evidence, pinned digest), so a
+missing, corrupt or tampered baseline fails every PR closed (`BASELINE_INVALID`, `BASELINE_DIGEST_MISMATCH`) even when no candidate is supplied. A PR that
+installs its own candidate as baseline is refused (`CHANGES_AFTER_EVALUATED_COMMIT`) and never compared. No branch protection was changed.
+
+**Evidence after the corrections.**
+```
+$ uv run pytest -q                                   1652 passed, 4 skipped, 136 deselected   (4 skips: symlink tests on Windows)
+$ uv run --env-file .env pytest -m postgres -q       136 passed
+$ ruff check . / ruff format --check . / uv lock --check / pyright (new files)   clean / 190 formatted / unchanged / 0 errors
+$ actionlint / zizmor --persona=auditor              no problems / no findings
+Linux container: PR gate, identity, workflow, gate and CI tests                    167 passed, 0 skipped
+```
+Linux workflow simulation, ten synthetic PRs (job conclusion, `status.json` result): inactive success NOT_EVALUATED; base predating the gate success,
+not evaluated; correct candidate success PASS; regression failure REGRESSION (1); evidence for the wrong version failure ERROR (3); missing evidence
+failure ERROR (3); stale evidence failure ERROR (3); history rewritten after evaluation failure ERROR (3); missing approved baseline failure ERROR (3);
+malicious PR helper failure ERROR (3). PR code executed in none of them. New mutations caught: approved-baseline digest and validation skipped; result
+validator removed (first missed, then a direct test added); green-check warning dropped; prompt names and the size limit not enforced. The helper's
+resolve-inside-root check is defence in depth behind the symlink check and cannot be isolated by a test.
 
 ## M5.2 — Offline regression gate core and CLI
 

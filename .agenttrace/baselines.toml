@@ -1,0 +1,34 @@
+# AgentTrace PR regression gate: approved baselines (M5.3).
+#
+# Read ONLY from a pull request's BASE commit by .github/workflows/agent-gate.yml, never from the
+# PR head: a PR cannot choose its own baseline. A change to this file takes effect only after it is
+# reviewed and merged. Format: src/agenttrace/gate/pr_config.py. Procedure: docs/architecture.md
+# section 5.11.
+#
+# BOOTSTRAP STATE: no suite is configured, because no baseline has been approved yet. Until one is,
+# the gate reports every PR as NOT EVALUATED (inactive). That is never a pass.
+
+schema_version = 1
+
+[gate]
+# Once a suite is configured, a PR that changes any of these paths must supply candidate evidence
+# (a run directory under evidence/candidates/) or the gate fails. "dir/" is a prefix.
+evidence_required_paths = [
+  "src/shopdesk/",
+  "src/agenttrace/evaluation/",
+  "src/agenttrace/llm/",
+  "src/agenttrace/rag/",
+  "src/agenttrace/runner/",
+  "src/agenttrace/tracing/",
+  "src/agenttrace/config.py",
+  "src/agenttrace/redaction.py",
+  "pyproject.toml",
+  "uv.lock",
+]
+
+# Added by an approved baseline PR (M5.4), for example:
+# [suites.shopdesk-refunds]
+# version_file = "src/shopdesk/versions/v2.toml"
+# baseline_dir = "evidence/baselines/shopdesk-refunds/<run id>"
+# baseline_tree_sha256 = "<python -m agenttrace.gate.cli digest <baseline_dir>>"
+# judge_failures = "review"

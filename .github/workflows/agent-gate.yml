@@ -1,0 +1,111 @@
+name: Agent regression gate
+
+# Offline PR gate (M5.3). Compares a PR's committed candidate evidence with the approved baseline
+# named by the BASE commit's .agenttrace/baselines.toml. No secrets, no provider calls, a read-only
+# token (what fork PRs get too). Never `pull_request_target`. No PR code is executed in this job.
+#
+# Trust boundary: trusted/ is the PR BASE commit (gate code, baseline pointer, baseline evidence);
+# candidate/ is the PR HEAD commit, read as DATA only (candidate evidence, version files, history):
+# no PR code is installed or executed. GitHub's merge commit (GITHUB_SHA) is never used.
+# See docs/architecture.md section 5.11.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-regression-gate:
+    name: agent-regression-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the PR base commit (trusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the PR head commit with full history (untrusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv (no shared cache, so nothing a PR writes is reused by another run)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Is the PR gate present on the base commit?
+        id: available
+        run: |
+          if [ -f trusted/src/agenttrace/gate/pr.py ] && [ -f trusted/src/shopdesk/versions/identity.py ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Agent regression gate::NOT EVALUATED (the base commit predates the PR gate)"
+            {
+              echo "## Agent regression gate: NOT EVALUATED"
+              echo
+              echo "> **Not a regression evaluation.** The base commit predates the PR gate (bootstrap)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Install the trusted environment (base commit lockfile)
+        if: steps.available.outputs.available == 'true'
+        working-directory: trusted
+        run: uv sync --locked
+
+      # Trusted code reading PR data: the base commit's helper hashes the PR head's version files.
+      # No PR code is installed or executed anywhere in this job. A failure only makes the
+      # identities unavailable; the gate decides whether that matters (an ERROR whenever a
+      # candidate has to be evaluated).
+      - name: Compute the candidate's version identities (base commit code, PR files as data)
+        if: steps.available.outputs.available == 'true'
+        working-directory: trusted
+        run: |
+          if ! uv run --no-sync python -m shopdesk.versions.identity --root ../candidate --versions-dir src/shopdesk/versions > "$RUNNER_TEMP/config-identities.json"; then
+            rm -f "$RUNNER_TEMP/config-identities.json"
+            echo "::warning title=Agent regression gate::the candidate's version identities could not be computed"
+          fi
+
+      - name: Run the regression gate (base commit code)
+        if: steps.available.outputs.available == 'true'
+        working-directory: trusted
+        run: >-
+          uv run --no-sync python -m agenttrace.gate.pr
+          --trusted .
+          --candidate ../candidate
+          --base-sha "$BASE_SHA"
+          --head-sha "$HEAD_SHA"
+          --config-identities "$RUNNER_TEMP/config-identities.json"
+          --out-dir "$RUNNER_TEMP/agent-gate"
+
+      - name: Write the step summary
+        if: always() && steps.available.outputs.available == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/agent-gate/summary.md" ]; then
+            cat "$RUNNER_TEMP/agent-gate/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Agent regression gate: ERROR (no report was produced)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the gate reports (status, summary and gate JSON only; no traces)
+        if: always() && steps.available.outputs.available == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-gate-reports
+          path: ${{ runner.temp }}/agent-gate/
+          retention-days: 14
+          if-no-files-found: warn

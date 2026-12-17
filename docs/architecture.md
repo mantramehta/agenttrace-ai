@@ -102,7 +102,7 @@ changes a deterministic result (section 3.10).
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
 | React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3), comparisons (M4.4) |
-| CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); GitHub Actions integration planned (M5.3) |
+| CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); PR workflow built and inactive until a baseline is approved (M5.3, §5.11); baseline workflow and external example planned (M5.4) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
 ### Packages
@@ -548,7 +548,7 @@ retrieval ranking was close (the right passage ranked first in one run and secon
   PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A frontend job (M4.1) typechecks,
   lints, tests and builds the dashboard with no secrets. The M5 regression gate is **offline** (§5.10): it compares saved run directories and
   makes no provider call; paid runs stay disabled in CI (the live CLI refuses to run there; decided at M5.1, superseding an earlier plan for a
-  live workflow with a secret key).
+  live workflow with a secret key). A separate `agent-gate.yml` workflow (M5.3, §5.11) runs it on pull requests with a read-only token.
 - **Deployment (M6):** a **read-only** public dashboard of persisted real runs, after authentication and evidence-access controls exist. No public endpoint triggers paid LLM calls.
 
 ## 4. Decision log
@@ -1072,3 +1072,81 @@ implementations are matched by id, kind and criticality only. Decisions are poli
 **On the stored runs** (read-only, all 25 ordered pairs): v1 ↔ v2 refunds INCONCLUSIVE (6 inconclusive `claims` trials per run); first ↔ later v3 ERROR
 `JUDGE_INSTRUMENT_DIFFERS` (judge template `groundedness-v1` vs `groundedness-v2`: the earlier "observed fix" came from an evaluator change); 16 pairs
 `NOT_COMPARABLE`; 5 `SAME_RUN`. PASS and REGRESSION are shown with synthetic evidence only.
+
+### 5.11 PR regression gate workflow (M5.3)
+
+**What.** `.github/workflows/agent-gate.yml` runs the unchanged M5.2 gate on every pull request through `agenttrace.gate.pr`, which adds the baseline pointer, the
+candidate lineage rules and the GitHub outputs. ShopDesk supplies one helper, `python -m shopdesk.versions.identity`, which prints each version file's
+`config_sha256` exactly as the live CLI records it; in the workflow it runs from the trusted base checkout over the PR's version files as data. Not changed: the gate policy, the comparison rules, `ci.yml`, the API, the schema, the frontend.
+
+**Trust boundary.** Trigger `pull_request` only (never `pull_request_target`), `permissions: contents: read`, no secrets, `persist-credentials: false`, no shared
+uv cache, actions pinned to commit SHAs. Two checkouts that are never mixed:
+- `trusted/` = the PR **base** sha: the gate code that runs, the pointer `.agenttrace/baselines.toml` and the approved baseline evidence. A PR's changes to the
+  pointer or to `evidence/baselines/` are listed as `BASELINE_CHANGES_NOT_USED` and take effect only after review and merge.
+- `candidate/` = the PR **head** sha with full history, read as **data only**: candidate evidence, git history, and the PR's version and prompt files, which
+  the base commit's identity helper hashes. **No PR code is installed, imported or executed anywhere in the job**: a PR that edits the helper or the loader
+  cannot change the expected identity (tested with a malicious helper that would write a marker file and print a fabricated hash). GitHub's merge commit
+  (`GITHUB_SHA`) is never used: it did not exist when the candidate was evaluated, and it mixes base changes into the PR. Both checkouts are verified to be
+  the named commits.
+
+**Pointer.** `.agenttrace/baselines.toml` (stdlib `tomllib`, unknown keys rejected): `[gate] evidence_required_paths`, and one `[suites.<id>]` table per
+approved baseline (`version_file`, `baseline_dir`, `baseline_tree_sha256`, optional `judge_failures`). Paths are plain relative paths; baselines live at
+`evidence/baselines/<suite>/<run id>`, candidates at `evidence/candidates/<run id>`; symlinks anywhere on the way or inside, and paths that resolve outside the
+checkout, are refused.
+
+**States** (in `status.json` and the step summary, which never calls an unevaluated PR a pass). `status.json` carries `result`: `PASS` only for an evaluated
+pass, `NOT_EVALUATED` for `inactive` and `not_required`, otherwise the gate decision or `ERROR`; a model validator refuses any other combination. The summary
+leads with "Result: …", marks an evaluated pass as "Evaluated PASS", and for a succeeding unevaluated run says that the green check is not an evaluation.
+
+| Stage | How it is shown |
+|---|---|
+| Workflow installed | the job runs; a base commit that predates the gate gives "NOT EVALUATED (the base commit predates the PR gate)", exit 0 |
+| Baseline configured | `baseline_configured`; without a suite on the base commit the state is `inactive`, "NOT EVALUATED", exit 0 |
+| Candidate evidence supplied | `candidate_supplied`: a run directory this PR adds or changes under `evidence/candidates/` |
+| Gate actually evaluated | `gate_evaluated` and state `evaluated`: the M5.2 gate ran; exit 0 PASS, 1 REGRESSION, 2 INCONCLUSIVE, 3 ERROR (most severe suite) |
+| Required check configured | a repository setting, invisible to the workflow; stated in every summary. Until configured, the check does not block merging |
+
+With a baseline configured: no candidate and no change to an evidence-required path is `not_required` ("NOT EVALUATED", exit 0); a change to an
+evidence-required path without a candidate is `CANDIDATE_REQUIRED` (exit 3). Every configured approved baseline is validated on every run (safe path,
+full evidence validation, pinned digest), evaluated or not, so a missing or corrupt baseline fails every PR closed (`BASELINE_INVALID`,
+`BASELINE_DIGEST_MISMATCH`) until main is fixed. Any setup, path, lineage or identity problem is state `error`, exit 3.
+
+> **Warning: a green check is not proof of evaluation.** During bootstrap (no approved suite) and for PRs that need no evidence, the job succeeds without
+> comparing anything. Read the summary's "Result" (or `status.json` `result`): only `PASS` means candidate evidence was evaluated against the approved baseline.
+
+**No self-approval.** The baseline always comes from the base commit. A PR that adds or repoints a baseline gets `BASELINE_CHANGES_NOT_USED`; if it does so
+after its evaluated commit (the only way to "approve" its own candidate, whose digest covers a manifest naming that commit), lineage rule L3 refuses the PR.
+
+**Candidate lineage** (`agenttrace.gate.lineage`, read-only git: `rev-parse`, `cat-file`, `merge-base`, `diff --name-only`). For the commit G recorded in the
+candidate's manifest: L1 G is a full commit id present in the PR history; L2 G is an ancestor of the PR head (a rebase after evaluation fails); L3 every file
+changed from G to the head lies in this PR's candidate directories (code, prompt or docs changes, and merges of the base branch, after evaluation fail); L4 the
+candidate directory did not exist at G; L5 the base branch has not changed an evidence-required path since the PR's merge base (otherwise the merged result would
+run code that was not evaluated). The gate then receives G as the expected commit and the PR's computed identity for the pointer's `version_file` as the
+expected configuration, so the version under test is chosen by the trusted pointer, not by the candidate. Reused trace or provider ids remain the M5.2
+`REUSED_EVIDENCE` rule.
+
+**What it guarantees.** The baseline is the reviewed, digest-pinned one from the base commit. The candidate's evidence is internally consistent, comparable,
+recorded for this PR's version configuration, and recorded at a commit in this PR whose code equals the code being merged. Every outcome other than an
+evaluated PASS, `not_required` or `inactive` fails the job, and the reports are uploaded whatever the outcome (14 days; status, summary and gate JSON only).
+
+**What it cannot guarantee.** That the evidence came from a real provider call at G: run directories are plain JSON, the authorization code is an unkeyed hash,
+and response ids cannot be verified offline. A PR that changes how identities are computed (the loader, the version schema, the judge template) cannot be gated
+by its own evidence: the trusted helper computes a different identity, or cannot load the file, and the gate fails closed until that change lands and a baseline
+is re-approved. A `pull_request` run uses the workflow file from the PR itself, so a PR can edit or remove this workflow; CODEOWNERS (`.github/CODEOWNERS`) only requests reviews, and enforces nothing until branch protection or a
+ruleset requires code-owner review and an owner other than the author exists. None of that is configured. Proof of execution needs a trusted generation
+workflow with attestation (a later, paid, separately approved step).
+
+**Reviewing a failure.** Open the job's step summary: the table shows which stage was reached; "Workflow findings" are lineage, path or setup problems (fix the
+branch or re-evaluate); "Gate reasons" are the M5.2 reason codes for an evaluated suite. The `agent-gate-reports` artifact holds the same in `status.json` and
+`gate-report-<suite>.json`.
+
+**Approving a baseline (M5.4, not done).** The current pointer has no suite: the gate is inactive. M5.4 will define the procedure: run the live CLI at a clean
+commit (paid, separately approved), copy the run directory to `evidence/baselines/<suite>/<run id>`, pin its digest with
+`python -m agenttrace.gate.cli digest`, add the suite to the pointer in a reviewed PR (the gate stays inactive for that PR, because its base has no suite), and
+only then consider making `agent-regression-gate` a required check. M5.4 also adds an example workflow for repositories outside this one; other agents need
+their own runner that produces this run-directory format.
+
+**Local verification.** Unit tests build real git histories (base, PR branch, merges, rebases, base drift) with synthetic run directories. A Linux container
+simulation executed the workflow's own `run:` steps against ten synthetic PRs (inactive, base predating the gate, correct candidate, regression, evidence for
+the wrong version, missing evidence, stale evidence, history rewritten after evaluation, missing approved baseline, malicious PR helper) with real `git clone`
+checkouts; `actionlint` and `zizmor` (one-off `uvx`, not dependencies) report no problems.

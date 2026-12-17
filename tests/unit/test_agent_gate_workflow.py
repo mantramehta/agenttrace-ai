@@ -1,0 +1,230 @@
+"""M5.3: the PR regression gate workflow, CODEOWNERS and the bootstrap pointer.
+
+`workflow_problems` is a policy check of the workflow text (there is no YAML parser in the
+dependencies, and none is added for this). It is shown to accept the real workflow and to reject
+each unsafe variant below.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from agenttrace.gate.pr_config import BASELINES_DIR, CANDIDATES_DIR, load_config
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "agent-gate.yml"
+PINNED = re.compile(r"^\s+(?:- )?uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+
+def _steps(text: str) -> list[str]:
+    return re.split(r"\n(?=      - )", text.split("\n    steps:\n", 1)[1])
+
+
+def _step(text: str, name_part: str) -> str:
+    (step,) = [s for s in _steps(text) if name_part in s.split("\n", 1)[0]]
+    return step
+
+
+def workflow_problems(text: str) -> list[str]:
+    problems: list[str] = []
+    code = "\n".join(
+        line.split(" #", 1)[0] for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    trigger = code.split("\non:\n", 1)[1].split("\n\n", 1)[0] if "\non:\n" in code else ""
+    if trigger.strip() != "pull_request:":
+        problems.append("trigger must be exactly pull_request")
+    for word in ("pull_request_target", "workflow_run", "issue_comment"):
+        if word in code:
+            problems.append(f"{word} is not allowed")
+    if "\npermissions:\n  contents: read\n" not in code:
+        problems.append("top-level permissions must be contents: read")
+    if re.search(r"^\s+(permissions|[a-z-]+): write\s*$", code, flags=re.MULTILINE):
+        problems.append("no write permission")
+    for word in (
+        "secrets.",
+        "secrets:",
+        "ANTHROPIC",
+        "VOYAGE",
+        "live_cli",
+        "-m live",
+        "GITHUB_TOKEN",
+        "github.sha",
+        "GITHUB_SHA",
+        "allow-unsafe-pr-checkout",
+    ):
+        if word in code:
+            problems.append(f"forbidden: {word}")
+    for line in text.splitlines():
+        if "uses:" in line and not PINNED.match(line):
+            problems.append(f"action not pinned to a commit with a version comment: {line.strip()}")
+    checkouts = [s for s in _steps(code) if "actions/checkout@" in s]
+    if len(checkouts) != 2 or any("persist-credentials: false" not in s for s in checkouts):
+        problems.append("two checkouts, each with persist-credentials: false")
+    else:
+        base, head = checkouts
+        if (
+            "ref: ${{ github.event.pull_request.base.sha }}" not in base
+            or "path: trusted" not in base
+        ):
+            problems.append("the trusted checkout must be the PR base sha in trusted/")
+        if (
+            "ref: ${{ github.event.pull_request.head.sha }}" not in head
+            or "path: candidate" not in head
+            or "fetch-depth: 0" not in head
+        ):
+            problems.append("the candidate checkout must be the PR head sha, full history")
+    for step in _steps(code):
+        run = step.split("run:", 1)[1] if "run:" in step else ""
+        if "${{" in run:
+            problems.append("no ${{ }} expressions inside run scripts (injection)")
+        if "continue-on-error" in step:
+            problems.append("no continue-on-error")
+    gate = [s for s in _steps(code) if "python -m agenttrace.gate.pr" in s]
+    if len(gate) != 1:
+        problems.append("exactly one gate step")
+    else:
+        g = gate[0]
+        if "working-directory: trusted" not in g or "--candidate ../candidate" not in g:
+            problems.append("the gate runs the trusted (base) code against ../candidate")
+        if '--head-sha "$HEAD_SHA"' not in g or '--base-sha "$BASE_SHA"' not in g:
+            problems.append("the gate gets the PR base and head shas")
+        if "|| true" in g or "if: always()" in g:
+            problems.append("the gate's exit status must fail the job")
+    if "HEAD_SHA: ${{ github.event.pull_request.head.sha }}" not in code:
+        problems.append("HEAD_SHA must be the PR head sha")
+    uploads = [s for s in _steps(code) if "actions/upload-artifact@" in s]
+    if len(uploads) != 1:
+        problems.append("exactly one artifact upload")
+    else:
+        u = uploads[0]
+        retention = re.search(r"retention-days: (\d+)", u)
+        if retention is None or int(retention.group(1)) > 14:
+            problems.append("artifact retention at most 14 days")
+        if "if: always()" not in u:
+            problems.append("reports are uploaded whatever the decision")
+        if "path: ${{ runner.temp }}/agent-gate/" not in u:
+            problems.append("only the gate report directory is uploaded")
+    summaries = [s for s in _steps(code) if "GITHUB_STEP_SUMMARY" in s and "cat " in s]
+    if len(summaries) != 1 or "if: always()" not in summaries[0]:
+        problems.append("the step summary is written whatever the decision")
+    for name in re.findall(r"^\s+(?:- )?name: (.+)$", code, flags=re.MULTILINE):
+        if ": " in name and not name.startswith(("'", '"')):
+            problems.append("an unquoted ': ' in a name breaks the YAML")
+    if "working-directory: candidate" in code or re.search(r"\bcd\s+[./]*candidate", code):
+        problems.append("no step may run in the PR checkout (PR code must never execute)")
+    ids = [s for s in _steps(code) if "shopdesk.versions.identity" in s]
+    if (
+        len(ids) != 1
+        or "working-directory: trusted" not in ids[0]
+        or "--root ../candidate" not in ids[0]
+    ):
+        problems.append("version identities are computed by trusted code reading ../candidate")
+    if "trusted/src/shopdesk/versions/identity.py" not in code:
+        problems.append("the availability check must require the trusted identity helper")
+    if "enable-cache: false" not in code:
+        problems.append("no shared uv cache")
+    return problems
+
+
+def test_the_real_workflow_passes_the_policy() -> None:
+    assert workflow_problems(WORKFLOW.read_text(encoding="utf-8")) == []
+
+
+MUTATIONS = [
+    (
+        "        working-directory: trusted\n        run: |\n"
+        "          if ! uv run --no-sync python -m shopdesk.versions.identity",
+        "        working-directory: candidate\n        run: |\n"
+        "          if ! uv run --no-sync python -m shopdesk.versions.identity",
+    ),
+    (
+        "if ! uv run --no-sync python -m shopdesk.versions.identity --root ../candidate",
+        "if ! cd ../candidate && uv sync --locked && uv run python -m "
+        "shopdesk.versions.identity --root .",
+    ),
+    (" && [ -f trusted/src/shopdesk/versions/identity.py ]", ""),
+    ("on:\n  pull_request:\n", "on:\n  pull_request_target:\n"),
+    ("on:\n  pull_request:\n", "on:\n  pull_request:\n  push:\n"),
+    ("  contents: read\n", "  contents: write\n"),
+    (
+        "      HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n",
+        "      HEAD_SHA: ${{ github.sha }}\n",
+    ),
+    (
+        "          ref: ${{ github.event.pull_request.head.sha }}\n",
+        "          ref: ${{ github.sha }}\n",
+    ),
+    (
+        "          ref: ${{ github.event.pull_request.base.sha }}\n",
+        "          ref: ${{ github.event.pull_request.head.sha }}\n",
+    ),
+    ("          fetch-depth: 0\n", ""),
+    ("          persist-credentials: false\n", "          persist-credentials: true\n"),
+    ("@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@v7"),
+    ("          retention-days: 14\n", "          retention-days: 90\n"),
+    (
+        "    timeout-minutes: 20\n",
+        "    timeout-minutes: 20\n    env2:\n      K: ${{ secrets.ANTHROPIC_API_KEY }}\n",
+    ),
+    (
+        '          --out-dir "$RUNNER_TEMP/agent-gate"',
+        '          --out-dir "$RUNNER_TEMP/agent-gate" || true',
+    ),
+    ("          enable-cache: false\n", "          enable-cache: true\n"),
+    ("- name: Install uv (no shared cache, so", "- name: Install uv (no shared cache: so"),
+    (
+        '          --head-sha "$HEAD_SHA"',
+        '          --head-sha "${{ github.event.pull_request.head.sha }}"',
+    ),
+    (
+        "        working-directory: trusted\n        run: >-",
+        "        working-directory: candidate\n        run: >-",
+    ),
+]
+
+
+@pytest.mark.parametrize(("old", "new"), MUTATIONS)
+def test_each_unsafe_variant_is_rejected(old: str, new: str) -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert text.count(old) >= 1, old
+    assert workflow_problems(text.replace(old, new, 1)) != []
+
+
+def test_dropping_always_from_the_upload_or_summary_is_rejected() -> None:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for name in ("Upload the gate reports", "Write the step summary"):
+        step = _step(text, name)
+        assert workflow_problems(text.replace(step, step.replace("always() && ", ""))) != []
+
+
+def test_ci_yml_jobs_are_untouched_by_the_gate() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert re.findall(r"^  ([a-z]+):\n    runs-on:", ci, flags=re.MULTILINE) == [
+        "checks",
+        "postgres",
+        "frontend",
+    ]
+    assert "agenttrace.gate" not in ci
+
+
+def test_the_committed_pointer_is_the_bootstrap_state_and_no_evidence_is_committed() -> None:
+    config = load_config(ROOT)
+    assert config is not None and config.suites == {}  # no fabricated approved baseline
+    assert "src/shopdesk/" in config.gate.evidence_required_paths
+    assert not (ROOT / BASELINES_DIR).exists() and not (ROOT / CANDIDATES_DIR).exists()
+
+
+def test_codeowners_routes_every_trust_decision_and_says_it_enforces_nothing() -> None:
+    text = (ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+    owned = {line.split()[0] for line in text.splitlines() if line and not line.startswith("#")}
+    assert {
+        "/.github/",
+        "/.agenttrace/",
+        "/evidence/",
+        "/src/agenttrace/gate/",
+        "/src/agenttrace/evaluation/",
+        "/src/shopdesk/evaluation/",
+        "/src/shopdesk/versions/",
+    } <= owned
+    assert "enforces nothing" in text

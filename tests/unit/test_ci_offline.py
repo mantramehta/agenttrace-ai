@@ -6,12 +6,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_the_ci_workflow_has_no_secrets_no_key_and_no_live_command() -> None:
+# Every workflow file must be approved here. M5.3 added the offline PR regression gate; a live
+# (paid) workflow is still not approved.
+APPROVED_WORKFLOWS = ["agent-gate.yml", "ci.yml"]
+
+
+def test_the_ci_workflows_have_no_secrets_no_key_and_no_live_command() -> None:
     workflows = sorted((ROOT / ".github" / "workflows").glob("*"))
-    assert [w.name for w in workflows] == ["ci.yml"]  # a live workflow is a later milestone
-    text = workflows[0].read_text(encoding="utf-8")
-    for forbidden in ("secrets.", "ANTHROPIC", "live_cli", "-m live", "max-cost"):
-        assert forbidden not in text, forbidden
+    assert [w.name for w in workflows] == APPROVED_WORKFLOWS  # anything else needs approval
+    for workflow in workflows:
+        text = workflow.read_text(encoding="utf-8")
+        for forbidden in ("secrets.", "ANTHROPIC", "live_cli", "-m live", "max-cost"):
+            assert forbidden not in text, (workflow.name, forbidden)
 
 
 def test_the_default_pytest_run_excludes_live_tests_and_none_exist_yet() -> None:
