@@ -1,0 +1,22 @@
+{
+  "currency": "USD",
+  "provider": "voyage",
+  "model": "voyage-4-lite",
+  "input_per_mtok": "0.02",
+  "cap_usd": "0.00055760",
+  "upper_bound_usd": "0.00000176",
+  "requests_sent": 1,
+  "requests_refused": 0,
+  "halted_reason": null,
+  "basis": "upper bound from UTF-8 bytes; provider-reported usage is not read",
+  "calls": [
+    {
+      "trial_key": "policy-window-then-refund--t0",
+      "kind": "query",
+      "texts": 1,
+      "upper_bound_tokens": 88,
+      "upper_bound_usd": "0.00000176",
+      "outcome": "ok"
+    }
+  ]
+}

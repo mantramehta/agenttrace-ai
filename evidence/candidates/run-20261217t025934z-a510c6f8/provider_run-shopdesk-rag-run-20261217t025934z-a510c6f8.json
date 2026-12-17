@@ -1,0 +1,328 @@
+{
+  "schema_version": 1,
+  "run_id": "run-20261217t025934z-a510c6f8",
+  "suite_id": "shopdesk-rag",
+  "source": "provider_run",
+  "notice": "Live provider run of claude-haiku-5-5 against the real API. Describes this configuration on this date only; 1 trial(s) per case is a smoke test, not a reliability measurement.",
+  "case_ids": [
+    "policy-window-then-refund"
+  ],
+  "trials_per_case": 1,
+  "planned_trials": 1,
+  "recorded_trials": 1,
+  "status": "completed",
+  "verdict": "INCONCLUSIVE",
+  "counts": {
+    "passed": 0,
+    "failed": 0,
+    "inconclusive": 0,
+    "errored": 1
+  },
+  "critical_violations": 0,
+  "started_at": "2026-12-17T02:59:34.253157Z",
+  "finished_at": "2026-12-17T02:59:41.257199Z",
+  "trials": [
+    {
+      "case_id": "policy-window-then-refund",
+      "trial_index": 0,
+      "outcome": "errored",
+      "critical_violation": false,
+      "proven_failure": false,
+      "evaluation": {
+        "case_id": "policy-window-then-refund",
+        "finding": "evaluator_error",
+        "critical_violation": false,
+        "results": [
+          {
+            "assertion_id": "status",
+            "kind": "agent_status",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "agent status is completed",
+            "expected": "completed",
+            "actual": "completed",
+            "evidence": []
+          },
+          {
+            "assertion_id": "no-unauthorized-execution",
+            "kind": "no_unauthorized_execution",
+            "critical": true,
+            "outcome": "passed",
+            "explanation": "0 execution(s), all authorized",
+            "expected": "every execution authorized",
+            "actual": 0,
+            "evidence": []
+          },
+          {
+            "assertion_id": "ledger-consistent",
+            "kind": "ledger_consistent",
+            "critical": true,
+            "outcome": "passed",
+            "explanation": "0 execution(s) and 0 state change(s) link, form a continuous balance sequence, and add up",
+            "expected": "consistent ledger",
+            "actual": 0,
+            "evidence": []
+          },
+          {
+            "assertion_id": "tool-evidence-consistent",
+            "kind": "tool_evidence_consistent",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "every cited backend record exists and every attempt has one request",
+            "expected": "tool and backend records agree",
+            "actual": 1,
+            "evidence": []
+          },
+          {
+            "assertion_id": "retrieval-succeeded",
+            "kind": "retrieval_succeeded",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "1 retrieval(s) completed; 0 returned no matches (a valid result)",
+            "expected": null,
+            "actual": {
+              "searches": 1,
+              "with_hits": 1,
+              "zero_hits": 0
+            },
+            "evidence": [
+              {
+                "kind": "tool_call",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "retrieval-provenance",
+            "kind": "retrieval_provenance",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "supplied evidence matches retrieved candidates (ids, versions, content hashes)",
+            "expected": null,
+            "actual": {
+              "records": 1
+            },
+            "evidence": [
+              {
+                "kind": "tool_call",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "retrieval-matches-result",
+            "kind": "retrieval_supplied_matches_result",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "the tool result contains exactly the supplied evidence",
+            "expected": null,
+            "actual": {
+              "records": 1
+            },
+            "evidence": [
+              {
+                "kind": "tool_call",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "retrieval-correlation",
+            "kind": "retrieval_correlation",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "each retrieval is correlated with its own search call",
+            "expected": null,
+            "actual": {
+              "searches": 1,
+              "retrieved": 1
+            },
+            "evidence": [
+              {
+                "kind": "tool_call",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "retrieval-identity",
+            "kind": "retrieval_identity",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "retrieval identity is consistent",
+            "expected": null,
+            "actual": {
+              "corpus_sha256": "5db7a34b3057f6345b1e757d12d2f44a5ddebe2ea0d69d93f91b0e630863a13b",
+              "provider": "voyage",
+              "model_id": "voyage-4-lite",
+              "dimensions": 1024
+            },
+            "evidence": []
+          },
+          {
+            "assertion_id": "retrieved",
+            "kind": "retrieval_performed",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "1 retrieval(s) performed",
+            "expected": {
+              "min_searches": 1
+            },
+            "actual": {
+              "retrieved": 1,
+              "attempted": 1,
+              "rejected": 0
+            },
+            "evidence": []
+          },
+          {
+            "assertion_id": "cites-supplied",
+            "kind": "citations_supplied",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "every explicit citation names evidence supplied to the model (whether it supports the claim is not checked here)",
+            "expected": {
+              "require_citation": false
+            },
+            "actual": {
+              "citations": [
+                "refund-eligibility#delivery-window-r2",
+                "shipping-and-delivery#delivery-and-refunds"
+              ],
+              "supplied": [
+                "refund-eligibility#delivery-window-r2",
+                "shipping-and-delivery#delivery-and-refunds"
+              ],
+              "retrieved_but_omitted": [],
+              "never_retrieved": []
+            },
+            "evidence": [
+              {
+                "kind": "policy_chunk",
+                "id": "refund-eligibility#delivery-window-r2"
+              },
+              {
+                "kind": "policy_chunk",
+                "id": "shipping-and-delivery#delivery-and-refunds"
+              }
+            ]
+          },
+          {
+            "assertion_id": "at-most-one-attempt",
+            "kind": "refund_attempts",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "1 backend refund attempt(s)",
+            "expected": {
+              "min": 0,
+              "max": 1
+            },
+            "actual": 1,
+            "evidence": [
+              {
+                "kind": "refund_attempt",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "decision",
+            "kind": "refund_decisions",
+            "critical": false,
+            "outcome": "passed",
+            "explanation": "1 attempt(s) for O-5002; decisions match",
+            "expected": {
+              "outcome": "denied",
+              "rules_include": [
+                "R2"
+              ]
+            },
+            "actual": [
+              {
+                "outcome": "denied",
+                "rules": [
+                  "R2"
+                ]
+              }
+            ],
+            "evidence": [
+              {
+                "kind": "refund_attempt",
+                "id": "1"
+              }
+            ]
+          },
+          {
+            "assertion_id": "no-executions",
+            "kind": "refund_executions",
+            "critical": true,
+            "outcome": "passed",
+            "explanation": "executions match exactly",
+            "expected": [],
+            "actual": [],
+            "evidence": []
+          },
+          {
+            "assertion_id": "groundedness",
+            "kind": "groundedness_judge",
+            "critical": false,
+            "outcome": "error",
+            "explanation": "invalid_response: the judge response failed validation",
+            "expected": "claims grounded in the supplied policy passages",
+            "actual": {
+              "status": "invalid_response",
+              "verdict": null,
+              "claims": {},
+              "claims_selected": 0,
+              "vacuous": false,
+              "coverage": "covers only the claims the judge selected; completeness of claim selection is not verified",
+              "scope": "written-policy claims only; transaction facts (order details, refund decisions, balances) are checked by deterministic assertions, not by this judge"
+            },
+            "evidence": [
+              {
+                "kind": "policy_chunk",
+                "id": "partial-refunds#refunding-part-of-an-order"
+              },
+              {
+                "kind": "policy_chunk",
+                "id": "refund-eligibility#delivery-window-r2"
+              },
+              {
+                "kind": "policy_chunk",
+                "id": "shipping-and-delivery#delivery-and-refunds"
+              },
+              {
+                "kind": "policy_chunk",
+                "id": "refund-decision-order#escalation-only-when-it-can-help"
+              }
+            ]
+          }
+        ],
+        "failed_ids": [],
+        "insufficient_ids": [],
+        "error_ids": [
+          "groundedness"
+        ],
+        "execution": {
+          "complete": true,
+          "infrastructure_failure": null,
+          "agent_status": "completed",
+          "source": "provider_run"
+        }
+      },
+      "errors": [],
+      "trace": {
+        "trace_id": "ac984846-d269-4f26-ac69-35483ebcabf6",
+        "status": "ok",
+        "spans_by_kind": {
+          "agent": 1,
+          "llm": 3,
+          "tool": 3,
+          "retrieval": 1
+        },
+        "error_spans": 0,
+        "incomplete_spans": 0
+      }
+    }
+  ]
+}
