@@ -228,6 +228,7 @@ Known limits:
 
 - [Architecture](docs/architecture.md): components, boundaries, evaluation rules and design decisions.
 - [Developer runbook](docs/runbook.md): run PostgreSQL, the importer, the API and the dashboard locally, and recover from failures.
+- [CI regression gate guide](docs/ci-gate.md): approve a baseline, supply candidate evidence, read PASS / REGRESSION / INCONCLUSIVE / ERROR / NOT_EVALUATED, and use the gate in another repository.
 - [Frontend](frontend/README.md): the dashboard foundation, its typed API client, scripts and security posture.
 - [Progress log](docs/progress.md): every milestone with the commands run and the real output.
 

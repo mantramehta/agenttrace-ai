@@ -1,0 +1,100 @@
+# EXAMPLE ONLY (not active in this repository): an AgentTrace PR regression gate for ANOTHER repository.
+# Copy to .github/workflows/agent-gate.yml in your repository and replace every <...> value.
+#
+# What your repository must provide (see docs/ci-gate.md, section 8):
+#   - .agenttrace/baselines.toml with an approved suite and baseline under evidence/baselines/
+#     (format: agenttrace/gate/pr_config.py in AgentTrace);
+#   - candidate run directories committed under evidence/candidates/<run id>/, written by YOUR adapter
+#     in the AgentTrace run-directory format (manifest, RunResult, cost.json, trials/);
+#   - <your identity helper>: trusted code in your repository that reads the PR's version files as data
+#     and prints {"identity_version": 1, "identities": {"<version file>": {"config_sha256": "<hex>"}}}.
+#
+# What this workflow does NOT do: run your agent, call a provider, or use secrets. Evidence is produced
+# and committed by a developer. It checks consistency and lineage; it does not prove the evidence came
+# from a real provider call. A pull_request run uses this file from the PR itself: protect it by review.
+# A decision covers only what the baseline covers: a one-case, one-trial baseline is a smoke test, not
+# comprehensive regression testing, and saved JSON is never proof that a provider call happened.
+name: Agent regression gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  agent-regression-gate:
+    name: agent-regression-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # The AgentTrace commit whose gate you trust (AgentTrace is not on PyPI; pin a full commit id).
+      AGENTTRACE_REF: <40-hex AgentTrace commit>
+    steps:
+      - name: Check out the PR base commit (trusted)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the PR head commit with full history (data only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Install the pinned AgentTrace gate into its own environment
+        run: |
+          uv venv "$RUNNER_TEMP/agenttrace"
+          uv pip install --python "$RUNNER_TEMP/agenttrace" "agenttrace-ai @ git+https://github.com/mantramehta/agenttrace-ai@$AGENTTRACE_REF"
+
+      # Your helper, from the TRUSTED base checkout, with the PR checkout as data. Never run PR code here.
+      - name: Compute the candidate's configuration identities (trusted code, PR files as data)
+        working-directory: trusted
+        run: |
+          if ! <your identity helper> --root ../candidate > "$RUNNER_TEMP/config-identities.json"; then
+            rm -f "$RUNNER_TEMP/config-identities.json"
+            echo "::warning title=Agent regression gate::configuration identities could not be computed"
+          fi
+
+      - name: Run the regression gate
+        run: >-
+          "$RUNNER_TEMP/agenttrace/bin/python" -m agenttrace.gate.pr
+          --trusted trusted
+          --candidate candidate
+          --base-sha "$BASE_SHA"
+          --head-sha "$HEAD_SHA"
+          --config-identities "$RUNNER_TEMP/config-identities.json"
+          --out-dir "$RUNNER_TEMP/agent-gate"
+
+      - name: Write the step summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/agent-gate/summary.md" ]; then
+            cat "$RUNNER_TEMP/agent-gate/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Agent regression gate: ERROR (no report was produced)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the gate reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-gate-reports
+          path: ${{ runner.temp }}/agent-gate/
+          retention-days: 14
+          if-no-files-found: warn

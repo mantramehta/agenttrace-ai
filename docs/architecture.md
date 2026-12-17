@@ -1140,11 +1140,10 @@ workflow with attestation (a later, paid, separately approved step).
 branch or re-evaluate); "Gate reasons" are the M5.2 reason codes for an evaluated suite. The `agent-gate-reports` artifact holds the same in `status.json` and
 `gate-report-<suite>.json`.
 
-**Approving a baseline (M5.4, not done).** The current pointer has no suite: the gate is inactive. M5.4 will define the procedure: run the live CLI at a clean
-commit (paid, separately approved), copy the run directory to `evidence/baselines/<suite>/<run id>`, pin its digest with
-`python -m agenttrace.gate.cli digest`, add the suite to the pointer in a reviewed PR (the gate stays inactive for that PR, because its base has no suite), and
-only then consider making `agent-regression-gate` a required check. M5.4 also adds an example workflow for repositories outside this one; other agents need
-their own runner that produces this run-directory format.
+**Operating it (M5.4).** The procedures (approving and updating a baseline, supplying candidates, reading results, recovery, required checks) and an
+external-repository example are in [ci-gate.md](ci-gate.md) and [examples/agent-gate.external.yml](examples/agent-gate.external.yml). The workflow has run
+on GitHub (draft PR #1): `NOT_EVALUATED`, state `inactive`. No baseline is approved yet, so the gate has not evaluated anything on GitHub; the approval
+procedure was verified end to end in a scratch clone only.
 
 **Local verification.** Unit tests build real git histories (base, PR branch, merges, rebases, base drift) with synthetic run directories. A Linux container
 simulation executed the workflow's own `run:` steps against ten synthetic PRs (inactive, base predating the gate, correct candidate, regression, evidence for

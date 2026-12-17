@@ -36,13 +36,63 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M4.4 | Run comparisons and regression analysis | done, committed, CI green. **M4 is functionally complete for local use, pending the final dashboard review.** | 2026-12-16 | [M4.4 log](#m44--comparisons-and-regression-analysis) |
 | M5.1 | CI regression gate architecture and policy (design only) | done; approved with binding corrections | 2026-12-16 | proposal reviewed in session; corrections applied in M5.2 |
 | M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done, committed (`80991d7`), CI green | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
-| M5.3 | PR regression gate workflow (`agent-gate.yml`, `agenttrace.gate.pr`) | done (not committed); installed but **inactive** until a baseline is approved (M5.4) | 2026-12-17 | [M5.3 log](#m53--pr-regression-gate-workflow) |
+| M5.3 | PR regression gate workflow (`agent-gate.yml`, `agenttrace.gate.pr`) | done, committed (`4b9d843`), CI green; installed but **inactive** until a baseline is approved | 2026-12-17 | [M5.3 log](#m53--pr-regression-gate-workflow) |
+| M5.4 | First GitHub run, baseline feasibility, operator guide, external example | done, committed; gate verified on GitHub as NOT_EVALUATED; baseline option A selected (smoke-level), **not yet committed** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
 | M6 | Security, deployment and demo readiness | not started | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M5.4 — GitHub smoke test, baseline feasibility and operator guide
+
+**Scope:** `docs/ci-gate.md` (operator guide), `docs/examples/agent-gate.external.yml` (inactive example for another repository), a test for that
+example, links in the README and architecture §5.11. No code, workflow, pointer, policy, schema, API, frontend or dependency change. No evidence
+committed; no paid call; no branch protection or repository setting changed. Not committed.
+
+**Four separate milestones, kept apart.**
+
+| Milestone | Status |
+|---|---|
+| Local simulation | done (M5.3): ten synthetic PR scenarios in a Linux container |
+| Workflow on GitHub | **done**: draft PR #1 (https://github.com/mantramehta/agenttrace-ai/pull/1; one empty commit; closed unmerged after this record), run https://github.com/mantramehta/agenttrace-ai/actions/runs/49954375915, job `agent-regression-gate` success in 17 s, all steps executed from the base commit `4b9d843`, head `2117f9f` (not a merge SHA). The only annotation: `notice: NOT EVALUATED (gate inactive: no approved baseline on the base commit) (exit 0)`. Artifact `status.json`: `state inactive`, `result NOT_EVALUATED`, `gate_evaluated false`, `baseline_configured false`. The identity step emitted no warning. CI `checks`, `postgres`, `frontend` passed on both the push and the pull_request runs. |
+| Baseline configured | **no**: the pointer still has no suite |
+| Regression gate evaluated on GitHub | **no**: impossible without an approved baseline and a candidate |
+
+**Baseline feasibility (all five stored runs, read-only).**
+
+| Run | Suite / version | Shape | Verdict | Current identity | Suitable? |
+|---|---|---|---|---|---|
+| `c38fd461` | refunds / v1 | 1x1 | INCONCLUSIVE | config yes; **assertion set obsolete** (predates `stated-balance`) | no |
+| `61883e0c` | refunds / v1 | 7x3 | INCONCLUSIVE (6 inconclusive) | yes | no: candidates would be INCONCLUSIVE forever (`claims` exact-sentence limitation) |
+| `34fb9224` | refunds / v2 | 7x3 | INCONCLUSIVE (6 inconclusive) | yes | no: same reason |
+| `a2079479` | rag / v3 | 1x1 | FAIL (judge-only) | **no**: config `f31fa…` and judge template `groundedness-v1` are superseded | no |
+| `38028e82` | rag / v3 | 1x1 | PASS | yes: config `0d1ed80e…`, template `groundedness-v2`, assertion definitions match | technically yes, smoke-level only |
+
+All five: completed, 0 errored, 0 critical, commits present in history, no secret patterns. `38028e82`: judge verdict `supported` on 3 selected claims
+(not vacuous), 0 vacuous passes, no local paths, user names, hosts or e-mail addresses, 6 files (131 KB), digest
+`dc6624556fc9d139dd819ac302b5ec0a7121f8494c67afc172ff2bd34c0d7103`. Its limits: one of the four RAG cases, one trial.
+
+**Approval procedure verified (scratch clone only, nothing committed here).** Copy to `evidence/baselines/shopdesk-rag/<run>`, `--validate-only`
+valid, digest identical before commit and on a fresh worktree checkout; the preview run (`agenttrace.gate.pr` with the branch as base) reported
+`not_required` / `NOT_EVALUATED` with the baseline validated; one appended byte turned it into `ERROR BASELINE_DIGEST_MISMATCH`. The external path was
+checked too: AgentTrace installed into a separate environment from the pinned commit ran the same preview with the same result.
+
+**New full-suite baseline (if preferred), plan only.** `live_cli` plan step (free: no key read, no call, exit 2) for v3, `shopdesk-rag`, all 4 cases x 3
+trials, cap $0.50: up to 72 requests, worst case without the cap $2.170368, budget split agent $0.171 / judge $0.325 / embeddings $0.0042 (upper bound).
+Expected from the measured v3 trial ($0.0012499 known, $0.0012517 upper bound): about $0.015 for 12 trials; allow up to about $0.03 for longer cases.
+Not run.
+
+**Evidence (2026-12-17, local Windows).**
+```
+$ uv run pytest -q                                   1654 passed, 4 skipped, 136 deselected   (+2: external-example and guide-wording tests; 4 skips: symlink tests)
+$ uv run --env-file .env pytest -m postgres -q       136 passed
+$ ruff check . / ruff format --check . / uv lock --check / pyright   clean / 191 formatted / unchanged / 0 errors
+$ actionlint (agent-gate.yml, ci.yml, the external example)          no problems
+$ zizmor --offline --persona=auditor (both gate workflows)           no findings (the example first lacked a concurrency group; added)
+runs/: all 64 files byte-identical to the pre-M5.2 snapshot
+```
 
 ## M5.3 — PR regression gate workflow
 

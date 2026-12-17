@@ -228,3 +228,48 @@ def test_codeowners_routes_every_trust_decision_and_says_it_enforces_nothing() -
         "/src/shopdesk/versions/",
     } <= owned
     assert "enforces nothing" in text
+
+
+def test_the_external_example_keeps_the_trust_model_and_is_not_active() -> None:
+    path = ROOT / "docs" / "examples" / "agent-gate.external.yml"
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("# EXAMPLE ONLY")
+    assert not (ROOT / ".github" / "workflows" / path.name).exists()
+    code = "\n".join(
+        line.split(" #", 1)[0] for line in text.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert code.split("\non:\n", 1)[1].split("\n\n", 1)[0].strip() == "pull_request:"
+    assert "\npermissions:\n  contents: read\n" in code
+    for word in (
+        "pull_request_target",
+        "secrets",
+        "ANTHROPIC",
+        "VOYAGE",
+        "github.sha",
+        "working-directory: candidate",
+        "continue-on-error",
+        "|| true",
+    ):
+        assert word not in code, word
+    for line in text.splitlines():
+        if "uses:" in line:
+            assert PINNED.match(line), line
+    steps = _steps(code)
+    assert sum("persist-credentials: false" in s for s in steps) == 2
+    assert all("${{" not in s.split("run:", 1)[1] for s in steps if "run:" in s)
+    for name in ("Write the step summary", "Upload the gate reports"):
+        assert "if: always()" in _step(code, name)
+    assert "retention-days: 14" in _step(code, "Upload the gate reports")
+    identity = _step(code, "configuration identities")
+    assert "working-directory: trusted" in identity and "--root ../candidate" in identity
+    assert "AGENTTRACE_REF: <40-hex AgentTrace commit>" in code  # the gate code is pinned
+
+
+def test_the_guide_separates_smoke_from_comprehensive_and_never_claims_authenticity() -> None:
+    guide = (ROOT / "docs" / "ci-gate.md").read_text(encoding="utf-8")
+    assert "Smoke-level evaluation is not comprehensive regression testing" in guide
+    example = (ROOT / "docs" / "examples" / "agent-gate.external.yml").read_text(encoding="utf-8")
+    assert "not comprehensive regression testing" in example.replace("\n# ", " ")
+    assert "consistency, not authenticity" in guide and "not proof of execution" in guide
+    for claim in ("authenticates", "cryptographically verified", "proves the provider"):
+        assert claim not in guide.lower()
