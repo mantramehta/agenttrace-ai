@@ -598,6 +598,7 @@ def test_main_serves_only_with_the_read_only_role(seeded: Database, tmp_path: Pa
     base = seeded.settings
     env = {
         "AGENTTRACE_PUBLIC": "1",
+        "AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB": "1",  # the CI database has no TLS
         "AGENTTRACE_PUBLIC_ALLOWLIST": str(ROOT / "deploy" / "demo" / "evidence.toml"),
         "AGENTTRACE_PUBLIC_STATIC_DIR": str(site),
         "AGENTTRACE_DB_HOST": base.host,
