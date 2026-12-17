@@ -42,12 +42,21 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5 | CI agent-regression gate (M5.1 to M5.5) | **complete** as an offline gate plus an evaluated GitHub fail-closed demonstration. **No evaluated PASS has been demonstrated on GitHub yet.** | 2026-12-17 | [M5 close-out](#m5-close-out) |
 | M6.1 | Frontend polish and correctness: Light/Dark/System theme, judge wording correction, runs-table sideways-scroll fix | done (not committed) | 2026-12-17 | [M6.1 log](#m61--frontend-polish-and-correctness) |
 | M6.2 | Secure public read-only demo: approved data allowlist, seeder, SELECT-only role checks, server-side redaction, same-origin server, container | done (not committed); verified locally in containers; **not deployed** | 2026-12-17 | [M6.2 log](#m62--secure-public-demo) |
+| M6.3B | Neon connected over verified TLS; approved demo evidence seeded; read-only role verified | done; **Render not deployed** | 2026-12-17 | [M6.3B log](#m63b--neon-seeded-and-verified) |
 | M6 | Security, deployment and demo readiness | in progress (M6.1 and M6.2 done; no host chosen, nothing deployed) | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M6.3B — Neon seeded and verified
+
+**Finding.** A first connection check reported "TLS enabled: False" (`pg_stat_ssl.ssl`). It is not a plaintext connection: Neon's proxy terminates the client's TLS, so `pg_stat_ssl` describes the proxy-to-compute hop. Evidence of the client hop (run from the seed image, owner credentials from the session environment, nothing printed): libpq `ssl_in_use=True` with `sslmode=verify-full`; `verify-full` with an empty CA file is **refused**; `sslmode=disable` is **refused** by Neon ("connection is insecure"). So TLS is encrypted and the certificate and host name are verified; do not use `pg_stat_ssl` as the check on Neon.
+
+**Code change.** `db/config.py`: `verify-full` names the Debian CA bundle file (`/etc/ssl/certs/ca-certificates.crt`) when it exists, because psycopg's bundled libpq does not read the OS store for `sslrootcert=system`. Verification is not weakened. Test added in `tests/unit/test_db_config.py`; `pytest tests/unit/test_db_config.py tests/unit/test_demo_server.py`: 74 passed; ruff check and format clean.
+
+**Seeding (empty `agenttrace_demo`, 0 public tables beforehand).** `seeded 2 approved run(s)`; read-only role created and verified. Independent checks: 2 `evaluation_runs` (baseline PASS, candidate INCONCLUSIVE, both `provider_run`); stored manifest equals the allowlist, digests `a33f79b5…ddc3` and `ea0b0425…868c`; `agenttrace_demo_ro` can log in, is not superuser/createdb/createrole, has SELECT only on the 9 public tables (0 non-SELECT grants), no CREATE on schema public; `verify_public_database` passed connecting as that role over verified TLS. No LLM call, no paid resource, Render not deployed.
 
 ## M6.2 — Secure public demo
 

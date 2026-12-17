@@ -174,7 +174,7 @@ to start without it (only the local compose file opts out). It binds `0.0.0.0` a
 
    All seven variables are required: the first five connect as the owner, the last two name the
    SELECT-only role to create. `verify-full` checks the server certificate against the image's
-   system CA store (Neon's certificates are publicly signed). The seeder refuses a non-empty
+   system CA store (Neon's certificates are publicly signed). (On Neon, `pg_stat_ssl.ssl` reads `false` even over a verified connection, because Neon's proxy terminates TLS; check libpq's `ssl_in_use` and that `sslmode=disable` is refused instead.) The seeder refuses a non-empty
    database, and ends by connecting as the read-only role and running the full verification. The
    seed image holds only `evidence/baselines/` and `evidence/demo/` (the two approved runs plus
    one baseline README).

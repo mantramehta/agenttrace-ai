@@ -3,6 +3,7 @@
 import pytest
 from pydantic import SecretStr
 
+from agenttrace.db import config
 from agenttrace.db.config import ENV_VARS, DatabaseConfigurationError, DatabaseSettings
 
 SECRET = "s3cr3t-P@ss/w:rd#1%?&=ZZ"  # every character that is special in a URL
@@ -36,12 +37,23 @@ def test_sslmode_is_optional_validated_and_reaches_the_driver_url() -> None:
     assert DatabaseSettings.from_env(env()).sslmode is None
     assert "sslmode" not in DatabaseSettings.from_env(env()).sqlalchemy_url.query
     tls = DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="verify-full"))
-    assert tls.sqlalchemy_url.query == {"sslmode": "verify-full", "sslrootcert": "system"}
+    assert tls.sqlalchemy_url.query["sslmode"] == "verify-full"
+    assert tls.sqlalchemy_url.query["sslrootcert"] in (config.SYSTEM_CA_BUNDLE, "system")
     assert tls.uses_verified_tls
     assert not DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="require")).uses_verified_tls
     with pytest.raises(DatabaseConfigurationError, match="AGENTTRACE_DB_SSLMODE") as caught:
         DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="sometimes"))
     assert SECRET not in str(caught.value)
+
+
+def test_verified_tls_names_the_ca_file_when_present_else_system(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tls = DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="verify-full"))
+    monkeypatch.setattr(config.os.path, "exists", lambda _p: True)
+    assert tls.sqlalchemy_url.query["sslrootcert"] == config.SYSTEM_CA_BUNDLE
+    monkeypatch.setattr(config.os.path, "exists", lambda _p: False)
+    assert tls.sqlalchemy_url.query["sslrootcert"] == "system"
 
 
 @pytest.mark.parametrize(

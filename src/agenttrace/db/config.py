@@ -27,6 +27,16 @@ from sqlalchemy.engine import URL
 DRIVER = "postgresql+psycopg"  # SQLAlchemy dialect + Psycopg 3, synchronous
 
 
+# Debian CA bundle (the Docker images). psycopg's bundled libpq does NOT read the OS store
+# for sslrootcert=system (verify failed against a real TLS server), so the file is named.
+SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+
+
+def _root_certificates() -> str:
+    """The CA file the server certificate is verified against ("system" if there is none)."""
+    return SYSTEM_CA_BUNDLE if os.path.exists(SYSTEM_CA_BUNDLE) else "system"
+
+
 class DatabaseConfigurationError(RuntimeError):
     """Missing or invalid database configuration, detected before any connection is attempted.
 
@@ -99,7 +109,7 @@ class DatabaseSettings(BaseModel):
             return {}
         query = {"sslmode": self.sslmode}
         if self.sslmode == "verify-full":
-            query["sslrootcert"] = "system"  # check the server certificate against the OS CA store
+            query["sslrootcert"] = _root_certificates()
         return query
 
     @property
