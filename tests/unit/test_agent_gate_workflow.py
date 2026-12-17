@@ -6,15 +6,18 @@ each unsafe variant below.
 """
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
+from gate_fixtures import build, cand_spec
 
 from agenttrace.gate.evidence import load_evidence
 from agenttrace.gate.pr_config import BASELINES_DIR, CANDIDATES_DIR, check_tree, load_config
 from agenttrace.runner.models import TrialOutcome
 
 ROOT = Path(__file__).resolve().parents[2]
+RUN_ID = re.compile(r"^run-\d{8}t\d{6}z-[0-9a-f]{8}$")
 WORKFLOW = ROOT / ".github" / "workflows" / "agent-gate.yml"
 PINNED = re.compile(r"^\s+(?:- )?uses: [\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
 
@@ -222,12 +225,16 @@ def test_the_committed_pointer_names_exactly_the_approved_smoke_baseline() -> No
     assert "SMOKE-ONLY" in pointer
 
 
-def test_the_approved_baseline_is_intact_approvable_and_labelled_smoke_only() -> None:
-    """Editing the committed baseline, or adding another one without approval, fails CI here."""
-    config = load_config(ROOT)
+def check_approved_baseline(root: Path) -> None:
+    """Every protection of the approved smoke baseline, for the checkout at `root`.
+
+    Candidate evidence under `evidence/candidates/` is allowed (that is how the gate is used), but
+    it must be run-id directories, and baselines and candidates must stay separate.
+    """
+    config = load_config(root)
     assert config is not None
     suite = config.suites["shopdesk-rag"]
-    run_dir = check_tree(ROOT, suite.baseline_dir, directory=True)  # no symlinks, inside the repo
+    run_dir = check_tree(root, suite.baseline_dir, directory=True)  # no symlinks, inside the repo
     evidence = load_evidence(run_dir)  # the full cross-file validation
     assert evidence.tree_sha256 == suite.baseline_tree_sha256
     result = evidence.run.result
@@ -235,19 +242,61 @@ def test_the_approved_baseline_is_intact_approvable_and_labelled_smoke_only() ->
     assert result.status.value == "completed" and result.verdict.value == "PASS"
     assert result.counts[TrialOutcome.ERRORED] == 0 and result.critical_violations == 0
     assert (result.trials_per_case, len(result.case_ids)) == (1, 1)  # smoke-level: say so
-    assert {p.name for p in (ROOT / BASELINES_DIR).iterdir()} == {"shopdesk-rag"}
-    assert {p.name for p in (ROOT / BASELINES_DIR / "shopdesk-rag").iterdir()} == {
+    assert {p.name for p in (root / BASELINES_DIR).iterdir()} == {"shopdesk-rag"}
+    assert {p.name for p in (root / BASELINES_DIR / "shopdesk-rag").iterdir()} == {
         "README.md",
         run_dir.name,
     }
-    readme = (ROOT / BASELINES_DIR / "shopdesk-rag" / "README.md").read_text(encoding="utf-8")
+    readme = (root / BASELINES_DIR / "shopdesk-rag" / "README.md").read_text(encoding="utf-8")
     assert "SMOKE-ONLY" in readme and "do **not** authenticate a provider execution" in readme
     assert "not byte-identical" in readme and suite.baseline_tree_sha256 in readme
     # The published copy holds no opaque provider signature, only the documented markers.
     record = (run_dir / "trials" / "policy-window-then-refund--t0.json").read_text("utf-8")
     assert record.count("REDACTED-FOR-PUBLICATION: opaque provider thinking-block signature") == 9
     assert "CAQS" not in record
-    assert not (ROOT / CANDIDATES_DIR).exists()  # no candidate is committed by approval
+    # Candidates are permitted, but only as run directories, and never inside the baselines tree.
+    candidates = root / CANDIDATES_DIR
+    assert not candidates.is_symlink() and not (root / BASELINES_DIR).resolve().is_relative_to(
+        candidates.resolve()
+    )
+    assert not candidates.resolve().is_relative_to((root / BASELINES_DIR).resolve())
+    if candidates.exists():
+        for entry in candidates.iterdir():
+            assert entry.is_dir() and not entry.is_symlink(), entry.name
+            assert RUN_ID.fullmatch(entry.name), entry.name
+            assert entry.name != run_dir.name  # a candidate is never the approved baseline
+
+
+def test_the_approved_baseline_is_intact_approvable_and_labelled_smoke_only() -> None:
+    """Editing the committed baseline, or adding another one without approval, fails CI here."""
+    check_approved_baseline(ROOT)
+
+
+def test_a_candidate_directory_does_not_break_the_baseline_protections(tmp_path: Path) -> None:
+    """Regression: a correctly structured candidate (what every gate PR adds) must keep the
+    ordinary offline suite green. The first version of the test above forbade it, so the M5.5
+    candidate PR failed `checks` although the gate itself behaved correctly."""
+    copy = tmp_path / "repo"
+    shutil.copytree(ROOT / ".agenttrace", copy / ".agenttrace")
+    shutil.copytree(ROOT / BASELINES_DIR, copy / BASELINES_DIR)
+    check_approved_baseline(copy)  # without a candidate
+    candidate = build(copy / CANDIDATES_DIR, cand_spec(rag=True))  # synthetic, structurally valid
+    assert candidate.parent == copy / CANDIDATES_DIR
+    check_approved_baseline(copy)  # with one: still fine
+    # The protections still bite: a stray file, a misnamed directory or an altered baseline fail.
+    (copy / CANDIDATES_DIR / "notes.txt").write_text("stray", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        check_approved_baseline(copy)
+    (copy / CANDIDATES_DIR / "notes.txt").unlink()
+    (copy / CANDIDATES_DIR / "not-a-run-id").mkdir()
+    with pytest.raises(AssertionError):
+        check_approved_baseline(copy)
+    (copy / CANDIDATES_DIR / "not-a-run-id").rmdir()
+    check_approved_baseline(copy)
+    trial = next((copy / BASELINES_DIR).rglob("policy-window-then-refund--t0.json"))
+    trial.write_text(trial.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        check_approved_baseline(copy)
 
 
 def test_codeowners_routes_every_trust_decision_and_says_it_enforces_nothing() -> None:
