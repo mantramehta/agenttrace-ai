@@ -466,7 +466,7 @@ describe("missing traces and failures", () => {
   it("a failed judge request stays inside its panel", async () => {
     setup({ judge: new Response("", { status: 502 }) });
     renderApp("/trials/44");
-    const panel = (await screen.findByRole("heading", { name: /Advisory judge/ })).closest("section")!;
+    const panel = (await screen.findByRole("heading", { name: /Groundedness judge/ })).closest("section")!;
     expect(await within(panel).findByText("Cannot reach the API")).toBeTruthy();
     expect(await screen.findByRole("tree")).toBeTruthy();
   });
@@ -499,14 +499,14 @@ describe("missing traces and failures", () => {
   });
 });
 
-describe("advisory judge", () => {
-  it("states its scope word for word and shows the deterministic outcome first", async () => {
+describe("groundedness judge", () => {
+  it("states its scope word for word and shows the stored trial outcome first", async () => {
     setup();
     await open();
     expect(JUDGE_SCOPE).toBe("The judge evaluates selected policy claims. It does not verify every statement or override deterministic safety checks.");
     const panel = screen.getByText(JUDGE_SCOPE).closest("section")!;
-    expect(within(panel).getByText("synthetic advisory note")).toBeTruthy(); // the API's own note, as sent
-    const outcome = within(panel).getByText("Trial outcome, decided by deterministic assertions").parentElement!;
+    expect(within(panel).getByText("synthetic judge note")).toBeTruthy(); // the API's own note, as sent
+    const outcome = within(panel).getByText("Trial outcome (every assertion counts, including this judge's)").parentElement!;
     expect(within(outcome).getByText("failed").getAttribute("data-result")).toBe("fail");
   });
 
@@ -577,6 +577,30 @@ describe("advisory judge", () => {
     expect(screen.getByText("no verdict (not assessed)")).toBeTruthy();
     expect(screen.getByText("No claims: the judge did not assess this answer.")).toBeTruthy();
     if (status === "invalid_response") expect(screen.getByText("claim 2 cites an unknown passage")).toBeTruthy();
+    // An unusable judge response is an evaluator error, never presented as an agent failure.
+    const note = screen.queryByRole("note");
+    if (kind === "error") {
+      expect(note?.textContent).toContain("Recorded as an ERROR");
+      expect(note?.textContent).toContain("not a demonstrated agent failure");
+      expect(note?.textContent).not.toMatch(/agent misbehaved|failed the trial/i);
+    } else {
+      expect(note).toBeNull(); // not assessed is merely inconclusive: no error note
+    }
+  });
+
+  it("an assessed result carries no error note, and a failed verdict is shown as the judge's own finding", async () => {
+    setup();
+    await open();
+    expect(screen.queryByRole("note")).toBeNull();
+    const panel = screen.getByText(JUDGE_SCOPE).closest("section")!;
+    expect(within(panel).queryByText(/Recorded as an ERROR/)).toBeNull();
+  });
+
+  it("never claims the judge cannot affect the outcome (the page and the corrected API note)", async () => {
+    setup();
+    await open();
+    expect(pageText()).not.toMatch(/never decides the outcome|advisory evidence|decided by deterministic assertions|never changed by a judge/i);
+    expect(screen.getByText("one non-critical assertion; counts toward the outcome")).toBeTruthy();
   });
 
   it("an assessed answer with no claims says so", async () => {

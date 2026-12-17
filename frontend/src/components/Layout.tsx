@@ -5,6 +5,7 @@ import { routes } from "../routes";
 import { HealthIndicator } from "./HealthIndicator";
 import { LogoMark, Wordmark } from "./Logo";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
+import { ThemeSelector } from "./ThemeSelector";
 
 // `also`: other URL prefixes that belong to the same section (a trial is part of Runs).
 const NAV = [
@@ -82,7 +83,8 @@ export function Layout() {
           <Wordmark />
         </Link>
 
-        <div className="order-2 ml-auto lg:order-3 lg:ml-0 lg:mt-auto">
+        <div className="order-2 ml-auto flex flex-wrap items-end gap-x-6 gap-y-3 lg:order-3 lg:ml-0 lg:mt-auto lg:flex-col lg:items-stretch lg:gap-y-5">
+          <ThemeSelector />
           <HealthIndicator rail />
         </div>
 

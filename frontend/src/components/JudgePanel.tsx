@@ -214,6 +214,12 @@ function ResultView({ result, hasTrace, onOpenTrace }: { result: JudgeResult; ha
           </button>
         ) : null}
       </div>
+      {result.status === "invalid_response" || result.status === "judge_error" ? (
+        <p role="note" className="border-l-2 border-error bg-error-bg px-3 py-2 text-sm">
+          <strong>Recorded as an ERROR.</strong> The judge&apos;s response could not be used. That is an evaluator problem, not a demonstrated
+          agent failure; it makes the trial errored, which is inconclusive for the run.
+        </p>
+      ) : null}
       {result.reason ? <p className="text-sm">{result.reason}</p> : null}
       {result.problems.length > 0 ? (
         <div>
@@ -266,8 +272,9 @@ function ResultView({ result, hasTrace, onOpenTrace }: { result: JudgeResult; ha
 }
 
 /**
- * The advisory judge results for one trial. The deterministic outcome is shown first and is never derived from
- * the judge; the judge's verdict is displayed exactly as stored.
+ * The groundedness judge results for one trial. The stored trial outcome is shown first (every assertion counts
+ * toward it, including the judge's, which is never critical and never overrides a deterministic check); the
+ * judge's verdict is displayed exactly as stored.
  */
 export function JudgePanelBody({ judge, hasTrace, onOpenTrace }: { judge: TrialJudge; hasTrace: boolean; onOpenTrace: () => void }) {
   return (
@@ -277,7 +284,7 @@ export function JudgePanelBody({ judge, hasTrace, onOpenTrace }: { judge: TrialJ
         <p className="mt-1 text-muted">{judge.note}</p>
       </div>
       <p className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="label">Trial outcome, decided by deterministic assertions</span>
+        <span className="label">Trial outcome (every assertion counts, including this judge&apos;s)</span>
         <VerdictChip value={judge.trial_outcome} />
       </p>
       {judge.results.length === 0 ? (

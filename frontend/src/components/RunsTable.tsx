@@ -37,9 +37,11 @@ function SortHeader({
 
 const HEAD = "label px-2.5 py-2 text-left";
 
+// The wrapper is `relative` so it is the containing block of the table's absolutely positioned sr-only text
+// (OutcomeCounts); otherwise that text escapes the wrapper's clipping and the page itself scrolls sideways.
 export function RunsTable({ runs, sort, onSort }: { runs: RunSummary[]; sort: RunSort; onSort: (sort: RunSort) => void }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="w-full min-w-[60rem] border-collapse text-sm">
         <caption className="sr-only">Evaluation runs. Column headers sort the list.</caption>
         <thead className="border-b border-line bg-sunken">

@@ -659,7 +659,7 @@ export interface components {
         TrialJudge: {
             /**
              * Note
-             * @default Judge results are advisory evidence. The trial outcome is decided by the deterministic assertions and is never changed by a judge result.
+             * @default The judge is one non-critical assertion. It cannot override a deterministic check or cause a critical violation, but it does count toward the trial outcome: a failed judge assertion makes the trial failed, an uncertain or not-assessed one makes it inconclusive, and an invalid or failed judge response is recorded as an error (an evaluator problem, not a demonstrated agent failure).
              */
             note: string;
             /** Results */

@@ -113,7 +113,7 @@ export function makeJudgeResult(over: Partial<JudgeResult> = {}): JudgeResult {
 }
 
 export function makeJudge(results: JudgeResult[], trialId = 7, outcome = "passed"): TrialJudge {
-  return { trial_id: trialId, trial_outcome: outcome, note: "synthetic advisory note", results };
+  return { trial_id: trialId, trial_outcome: outcome, note: "synthetic judge note", results };
 }
 
 type Comparison = ComparisonView["comparison"];

@@ -185,9 +185,13 @@ def test_cost_difference_is_exact_only_when_both_totals_are_exact() -> None:
     assert repo.cost_difference(None, exact).upper_bound_usd is None
 
 
-def test_judge_responses_carry_the_advisory_note() -> None:
+def test_judge_responses_state_how_the_judge_counts_toward_the_outcome() -> None:
     judge = s.TrialJudge(trial_id=1, trial_outcome="failed", results=[])
-    assert "never changed by a judge result" in judge.model_dump()["note"]
+    note = judge.model_dump()["note"]
+    assert "cannot override a deterministic check" in note
+    assert "does count toward the trial outcome" in note
+    assert "not a demonstrated agent failure" in note  # invalid responses are errors, not failures
+    assert "never changed by a judge result" not in note and "advisory" not in note.lower()
     assert "verdict" not in s.TrialJudge.model_fields  # no judge-level field can stand for it
 
 

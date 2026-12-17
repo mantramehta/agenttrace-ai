@@ -49,8 +49,17 @@
   --error-bg: #dde3ea;
 }
 
+/*
+ * Theme. The preference lives in one optional attribute on <html>, set by src/theme.ts (and, before
+ * first paint, by public/theme-init.js):
+ *   no data-theme   System: the OS preference decides (this media query), live, with no JavaScript
+ *   data-theme=light  forced light: the :root tokens above, whatever the OS prefers
+ *   data-theme=dark   forced dark: the block below
+ * The dark palette is written twice because CSS cannot share one block between a media query and
+ * an attribute selector; tests/contrast.test.ts fails if the two ever differ.
+ */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --canvas: #06080b;
     --surface: #0c1016;
@@ -74,6 +83,31 @@
     --error: #a5b8cd;
     --error-bg: #1a2431;
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #06080b;
+  --surface: #0c1016;
+  --sunken: #080b0f;
+  --line: #1b2430;
+  --line-strong: #364659;
+  --grid: rgb(120 160 220 / 0.016);
+  --grid-major: rgb(120 160 220 / 0.032);
+  --ink: #dde4ee;
+  --muted: #92a0b3;
+  --accent: #78a8ff;
+  --accent-ink: #06080b;
+  --accent-soft: #14213d;
+
+  --pass: #4fe0a0;
+  --pass-bg: #0c2a1f;
+  --fail: #ff7a72;
+  --fail-bg: #35130f;
+  --inconclusive: #f3c150;
+  --inconclusive-bg: #2f2408;
+  --error: #a5b8cd;
+  --error-bg: #1a2431;
 }
 
 @theme inline {

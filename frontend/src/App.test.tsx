@@ -28,7 +28,7 @@ function api() {
     [`/runs/${RUN_ID}/cases`]: json({ run_id: RUN_ID, trials_per_case: 1, cases: [makeCase({ recorded: 1, passed: 1, trials: [makeTrial({ trial_id: 45 })] })] }),
     "/trials/45": json(makeTrialDetail({ trial_id: 45, run_id: RUN_ID, assertion_outcomes: { passed: 1 } })),
     "/trials/45/assertions": json({ trial_id: 45, trial_outcome: "passed", assertions: [makeAssertion(0)] }),
-    "/trials/45/judge": json({ trial_id: 45, trial_outcome: "passed", note: "synthetic advisory note", results: [] }),
+    "/trials/45/judge": json({ trial_id: 45, trial_outcome: "passed", note: "synthetic judge note", results: [] }),
     "/trials/45/trace": json({ trial_id: 45, agent: null, judge: null }),
   });
 }

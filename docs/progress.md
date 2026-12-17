@@ -40,12 +40,56 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5.4 | First GitHub run, baseline feasibility, operator guide, external example, smoke baseline approval | done; docs `d50dbc5`; smoke baseline (sanitized copy of `38028e82`, 1x1) approved in the baseline commit; **no evaluated GitHub run yet** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
 | M5.5 | First evaluated GitHub gate run (authentic candidate, draft PR #2) | done: gate evaluated on GitHub, **INCONCLUSIVE (exit 2)**, as designed; PR #2 retained as a draft (not merged); the `checks` test bug it exposed was fixed on main (`79094c1`) | 2026-12-17 | [M5.5 log](#m55--first-evaluated-github-gate-run) |
 | M5 | CI agent-regression gate (M5.1 to M5.5) | **complete** as an offline gate plus an evaluated GitHub fail-closed demonstration. **No evaluated PASS has been demonstrated on GitHub yet.** | 2026-12-17 | [M5 close-out](#m5-close-out) |
-| M6 | Security, deployment and demo readiness | not started | | |
+| M6.1 | Frontend polish and correctness: Light/Dark/System theme, judge wording correction, runs-table sideways-scroll fix | done (not committed) | 2026-12-17 | [M6.1 log](#m61--frontend-polish-and-correctness) |
+| M6 | Security, deployment and demo readiness | in progress (M6.1 done; authentication and deployment not started) | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M6.1 — Frontend polish and correctness
+
+**Scope:** a Light / Dark / System theme control; the corrected judge-outcome wording (API note, dashboard, docs); one responsive fix. **Not changed:** the evaluation engine,
+the regression gate and its policy, the schema, any evidence, the visual identity or palette, the dependencies, draft PR #2. No provider call. Not committed.
+
+**Theme.** The palette was already tokens in CSS (`:root` light, one `prefers-color-scheme: dark` override). The preference is an optional `data-theme` attribute on `<html>`:
+absent means System (the media query decides, live, with no JavaScript), `light` or `dark` forces a theme. `src/theme.ts` reads and writes one localStorage key
+(`agenttrace.theme`, values `light` or `dark`; System stores nothing; unavailable or junk storage means System and never throws) and listens to OS changes and to other tabs.
+`public/theme-init.js`, a 643-byte same-origin classic script in `<head>`, applies a stored Light or Dark before first paint. The selector is a native radio group in a
+`fieldset` (legend "Theme", arrow keys, a visible focus outline, a tick plus a fill so the choice never relies on colour alone, a polite status line). The dark palette is written
+twice (media query and attribute) because CSS cannot share the block; a test fails if the two differ. **Two security guards were narrowed, not removed:** app code may now use
+`localStorage` only in `src/theme.ts`, only for that key, and `index.html` may have exactly one classic script, `theme-init.js`; new assertions keep both exceptions tight.
+
+**Judge wording.** The old text ("advisory", "never changed by a judge result", "decided by deterministic assertions") was wrong: the judge is one non-critical assertion in the
+trial's evaluation. It cannot override a deterministic check or cause a critical violation, but it counts toward the outcome: failed makes the trial failed, uncertain or not
+assessed inconclusive, and an invalid or failed judge response is an ERROR (an evaluator problem; the trial is errored, the run INCONCLUSIVE), never a demonstrated agent failure.
+Corrected in: the API note (`JUDGE_ADVISORY_NOTE` became `JUDGE_NOTE`; the field and schema are unchanged, only its default text, so `openapi.json` and `schema.d.ts` changed by one
+line each), the `TrialJudge.trial_outcome` comment, the `JudgeResultRow` docstring, the trial page (panel "Groundedness judge", "counts toward the outcome", the outcome label), a new
+"Recorded as an ERROR" note on invalid or failed judge results, the result-state key, the comparison caveat and coverage note, the READMEs and architecture §5.4 and §5.8.
+
+**Usability fix (one).** On the runs page the sr-only text in the table's right-hand cells was absolutely positioned against the outer panel, not the scrolling wrapper, so the page
+itself could be panned sideways (narrow desktop windows and exactly 1024 px; identical on the pre-change code, verified from a clean worktree). Giving the wrapper `relative` fixed it;
+a regression test fails without it, and all five pages were measured at five widths with no sideways panning left. The selector's status line is visually hidden below `lg` (still
+announced) to keep the phone header compact.
+
+**Evidence (2026-12-17, Windows; the frontend was run through PowerShell because Git Bash's lower-case drive letter breaks Vitest).**
+```
+frontend: npm run check   typecheck clean | ESLint clean | 22 files, 373 tests passed (334 before) | API contract up to date
+frontend: npm run build   JS 376.77 kB (111.68 kB gzip), CSS 34.87 kB; npm audit: 0 vulnerabilities
+python:   uv run pytest -q                       1656 passed, 4 skipped, 136 deselected
+python:   uv run --env-file .env pytest -m postgres -q   136 passed
+python:   ruff check . | ruff format --check . | uv lock --check | pyright   clean | 192 formatted | unchanged | 0 errors
+runs/:    all historical evidence byte-identical; the M5.5 private run untouched
+```
+Real browser (headless Chrome over CDP, real API and database, 24 of 24 checks): System follows an OS change live (canvas `rgb(233,231,224)` to `rgb(6,8,11)`); manual Light and Dark beat the OS and
+ignore later OS changes; Dark survives a reload with the OS on light, and the attribute is set before `<body>` exists (no flash); ArrowRight and ArrowLeft move and apply the choice; the focused
+option has a solid 2 px outline; radios stay in the tab order; the corrected wording appears on the trial and comparison pages in both themes; no sideways overflow at 390, 1024 and 1920 px;
+no console error or warning. Seven planted bugs (System forced light, OS overriding a manual choice, wrong storage key in the init script, OS dark beating a forced Light, selector not
+showing the stored choice, nothing persisted, palette drift between the two dark blocks) were each caught by the tests.
+
+**Left for later (optional, not done).** A visible "System (dark)" hint in the narrow top bar; theme-aware logo or favicon; a `color-scheme` meta that follows a forced theme; keyboard-navigable table rows
+on the runs list; a suite list endpoint for the run picker. Authentication and deployment remain the rest of M6.
 
 ## M5 close-out
 

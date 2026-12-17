@@ -29,11 +29,11 @@ function yesNo(value: boolean | null, none: string) {
   return value === null ? <span className="text-muted">{none}</span> : value ? "yes" : "no";
 }
 
-/** The advisory judge results. Loaded on their own, so a failure here never hides the trial's own evidence. */
+/** The groundedness judge results. Loaded on their own, so a failure here never hides the trial's own evidence. */
 function JudgeSection({ trialId, hasTrace, onOpenTrace }: { trialId: number; hasTrace: boolean; onOpenTrace: () => void }) {
   const { state, retry } = useApi(`judge:${trialId}`, (signal) => api.getTrialJudge(trialId, { signal }));
   return (
-    <Panel id="judge" index="E" title="Advisory judge" meta="advisory evidence, never decides the outcome">
+    <Panel id="judge" index="E" title="Groundedness judge" meta="one non-critical assertion; counts toward the outcome">
       {state.status === "loading" ? (
         <LoadingState label="Loading judge results" />
       ) : state.status === "error" ? (
@@ -133,7 +133,7 @@ function TrialBody({ trial, assertions }: { trial: TrialDetail; assertions: Tria
                   Inspect the traces
                 </a>
                 <a href="#judge" className="text-accent underline underline-offset-4">
-                  Advisory judge
+                  Groundedness judge
                 </a>
               </span>
             </Fact>

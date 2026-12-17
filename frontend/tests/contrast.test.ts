@@ -14,7 +14,9 @@ function tokens(block: string): Record<string, string> {
 }
 
 const rootBlock = /:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-const darkBlock = /prefers-color-scheme:\s*dark\)\s*\{\s*:root\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+// System: the media query (when the page has not forced Light); Dark: the forced attribute block.
+const darkBlock = /prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+const forcedDarkBlock = /:root\[data-theme="dark"\]\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
 const light = tokens(rootBlock);
 const dark = { ...light, ...tokens(darkBlock) };
 
@@ -81,6 +83,17 @@ describe("the stylesheet itself", () => {
   it("parsed both themes", () => {
     expect(Object.keys(light).length).toBeGreaterThan(15);
     expect(darkBlock.length).toBeGreaterThan(0);
+  });
+
+  it("writes the dark palette identically for System and for a forced Dark", () => {
+    expect(Object.keys(tokens(forcedDarkBlock)).length).toBe(Object.keys(tokens(darkBlock)).length);
+    expect(tokens(forcedDarkBlock)).toEqual(tokens(darkBlock));
+    expect(forcedDarkBlock).toMatch(/color-scheme:\s*dark/);
+  });
+
+  it("never lets a forced Light be overridden by the OS preference", () => {
+    expect(css).toMatch(/:root:not\(\[data-theme="light"\]\)/);
+    expect(css).not.toMatch(/data-theme="light"\]\s*\{[^}]*--canvas/); // light is simply the :root tokens
   });
 
   it("makes no network request for assets: fonts are local files", () => {

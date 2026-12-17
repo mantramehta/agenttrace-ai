@@ -262,7 +262,7 @@ def test_judge_results_never_replace_the_deterministic_outcome(client: TestClien
     (result,) = body["results"]
     assert result["verdict"] == "supported"  # the judge found the claims supported...
     assert body["trial_outcome"] == "failed"  # ...the deterministic failure still stands
-    assert "never changed by a judge result" in body["note"]
+    assert "does count toward the trial outcome" in body["note"]
     assert result["cost_usd"] == "0.0000070" and result["input_tokens"] == 300
     unjudged = trial_of(client, RAG_RUN, "case-c", 0)["trial_id"]
     assert ok(client, f"/trials/{unjudged}/judge")["results"] == []  # 200, meaningfully empty

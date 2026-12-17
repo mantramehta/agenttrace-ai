@@ -22,6 +22,11 @@ export default tseslint.config(
     },
   },
   {
+    // Classic browser scripts served as-is (no bundling), e.g. the pre-paint theme initializer.
+    files: ["public/**/*.js"],
+    languageOptions: { sourceType: "script", globals: globals.browser },
+  },
+  {
     files: ["vite.config.ts", "vite.proxy.ts", "tests/**/*.ts", "scripts/**/*.mjs"],
     languageOptions: { globals: globals.node },
   },

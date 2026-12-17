@@ -451,9 +451,10 @@ class AssertionResultRow(Base):
 
 
 class JudgeResultRow(Base):
-    """A judge's structured result for one trial. Its verdict is advisory evidence: the trial's
-    outcome comes from the assertions (where the judge appears as one non-critical assertion),
-    and deterministic checks are never overridden by it."""
+    """A judge's structured result for one trial. The judge appears in the trial's evaluation as one
+    non-critical assertion: it never overrides a deterministic check or causes a critical violation,
+    but it counts toward the trial outcome (failed, inconclusive, or errored when its response is
+    invalid)."""
 
     __tablename__ = "judge_results"
     __table_args__ = (

@@ -2,9 +2,9 @@ import { VerdictChip } from "./VerdictChip";
 
 const KEY = [
   { value: "PASS", text: "Every planned trial ran and passed its checks." },
-  { value: "FAIL", text: "A trial proved the agent misbehaved. Deterministic checks decide this; a judge never overrides it." },
+  { value: "FAIL", text: "A trial proved the agent misbehaved. A critical failure comes only from a deterministic check; a failed judge assertion also fails a trial but is never critical and never overrides a deterministic check." },
   { value: "INCONCLUSIVE", text: "Evidence was missing or the run was incomplete. Not a pass." },
-  { value: "ERROR", text: "Trials only: the harness or infrastructure broke. Says nothing about the agent." },
+  { value: "ERROR", text: "Trials only: the harness, infrastructure or evaluator broke, including an invalid judge response. Says nothing about the agent." },
 ];
 
 /** What the four result states mean, in the platform's own terms. Collapsed: it is reference, not content. */

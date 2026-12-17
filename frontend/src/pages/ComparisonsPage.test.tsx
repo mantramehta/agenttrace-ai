@@ -266,7 +266,9 @@ describe("results", () => {
     await show();
     const note = screen.getByRole("complementary", { name: "How to read this comparison" });
     expect(note.textContent).toContain("Observed differences are not statistical proof of improvements or regressions.");
-    expect(note.textContent).toContain("A judge result is advisory, not an override of deterministic safety checks.");
+    expect(note.textContent).toContain("A judge result counts toward a trial's outcome but never overrides a deterministic safety check");
+    expect(note.textContent).toContain("an invalid judge response is an error, not an agent failure");
+    expect(note.textContent).not.toMatch(/advisory/i);
     expect(note.textContent).toContain("synthetic engine caveat");
     const summary = screen.getByRole("heading", { name: /Summary/ });
     expect(note.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // before every result

@@ -1,4 +1,4 @@
-# AgentTrace frontend (M4: runs, trial evidence, trace inspector, advisory judge, comparisons)
+# AgentTrace frontend (M4: runs, trial evidence, trace inspector, groundedness judge, comparisons)
 
 React + TypeScript + Vite + Tailwind CSS. It reads the **read-only** AgentTrace API and nothing else.
 
@@ -68,7 +68,7 @@ deprecated).
 | `/` | redirects to `/runs` |
 | `/runs` | **Runs:** filterable, sortable, paginated table of stored evaluation runs |
 | `/runs/:runId` | **Run details:** verdict, cost, identity, trials needing attention, every case and trial (invalid ids make no request) |
-| `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order, the **advisory judge** panel and the **trace inspector** |
+| `/trials/:trialId` | **Trial details:** outcome, execution facts, what did not pass, every assertion in recorded order, the **groundedness judge** panel and the **trace inspector** |
 | `/comparisons?baseline=&candidate=` | **Comparisons:** choose a baseline and a candidate run, then the comparison engine's result |
 | anything else | not-found page |
 
@@ -119,10 +119,11 @@ page change) is aborted and its late response is discarded, so an old answer can
   select another span, and `provider_raw` blocks (the provider's exact payloads, which can include reasoning) need a second, separate reveal. Revealed values are rendered as
   text or pretty-printed JSON only, field by field, clipped at 12,000 characters per field unless you ask for all of it.
 
-### Advisory judge (trial page, panel E)
+### Groundedness judge (trial page, panel E)
 
 - Always states: "The judge evaluates selected policy claims. It does not verify every statement or override deterministic safety checks.", plus the API's own note,
-  and shows the trial's deterministic outcome first.
+  and shows the stored trial outcome first. The judge is one non-critical assertion: it never overrides a deterministic check or causes a critical violation, but it counts toward the outcome
+  (failed, inconclusive, or an error). An invalid or failed judge response is shown as a recorded ERROR, an evaluator problem and not a demonstrated agent failure.
 - Shows each result's status (`assessed`, `not assessed`, `invalid response`, `judge error`), verdict and reason exactly as stored, the claim classifications in recorded order
   with their citations, the passages given to the judge (references and content hashes; the passage text is not stored with the result), problems found in the judge's output,
   template version and SHA-256, model, response id, tokens, and the cost as the API's exact decimal string (`not recorded` when null, `$0` for a known zero).
@@ -138,8 +139,8 @@ page change) is aborted and its late response is discarded, so an old answer can
   version, start time and trial counts.
 - **The API decides.** `GET /comparisons` alone decides whether a pair can be compared and what the result is. Its refusal (HTTP 422 `not comparable: …`) is shown
   with the engine's own reason and no result. No comparison rule is reimplemented in the browser, and a malformed comparison is refused as a whole.
-- **Result:** the caveat first ("Observed differences are not statistical proof of improvements or regressions." and "A judge result is advisory, not an override of
-  deterministic safety checks.", plus the engine's caveat verbatim); a summary of regression observed and case labels with links to each observed regression; the
+- **Result:** the caveat first ("Observed differences are not statistical proof of improvements or regressions." and "A judge result counts toward a trial's outcome but never overrides a
+  deterministic safety check, and an invalid judge response is an error, not an agent failure.", plus the engine's caveat verbatim); a summary of regression observed and case labels with links to each observed regression; the
   groundedness judge's coverage notes when sent; baseline and candidate side by side (verdict, outcome counts, critical violations, cost), rows that differ marked;
   then every case in the engine's order with its label (`observed regression`, `observed fix`, `changed`, `unchanged`), proven failures and critical violations
   baseline → candidate, vacuous passes, outcome counts, each run's own trial links (from `GET /runs/{id}/cases`, never paired across runs), and every assertion's

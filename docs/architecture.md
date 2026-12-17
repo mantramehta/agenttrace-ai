@@ -101,7 +101,7 @@ changes a deterministic result (section 3.10).
 | Retrieval (RAG) | 14 synthetic policy documents, heading-based chunks, Voyage embeddings with a disk cache, exact cosine search, a `search_policies` tool | Built, used for real runs |
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
-| React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3), comparisons (M4.4) |
+| React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and groundedness judge panel (M4.3), comparisons (M4.4), theme selector and judge wording correction (M6.1) |
 | CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); PR workflow built and inactive until a baseline is approved (M5.3, §5.11); baseline workflow and external example planned (M5.4) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
@@ -815,7 +815,7 @@ its UI scripts from a public CDN, which is another reason to keep the API local.
 | `GET /trials/{trial_id}` | outcome, flags, finding, execution, errors, agent cost, trace ids, assertion outcome counts, judge kinds |
 | `GET /trials/{trial_id}/trace` | `agent` and `judge` traces as separate fields (null when absent), spans in recorded order with parent ids |
 | `GET /trials/{trial_id}/assertions` | assertions in recorded order: kind, critical, outcome, explanation, expected, actual, evidence refs |
-| `GET /trials/{trial_id}/judge` | judge results (empty list when none ran), the deterministic trial outcome, and a fixed advisory note |
+| `GET /trials/{trial_id}/judge` | judge results (empty list when none ran), the stored trial outcome, and a fixed note on how the judge counts toward it |
 | `GET /versions` | configuration identities with run counts and first/last start time |
 | `GET /comparisons?baseline=&candidate=` | the comparison CLI's result plus a cost difference; 422 when the runs cannot be compared honestly |
 
@@ -834,7 +834,7 @@ its UI scripts from a public CDN, which is another reason to keep the API local.
 - Money is a JSON **string** in fixed-point form ("0.00000176", "0.0000001"), never a float or exponent notation.
 - `null` means unknown or not recorded, and `"0"` means a known zero: a trial that sent nothing, or zero judge requests.
 - Tokens follow the same rule.
-- Agent and judge traces are never merged. Judge responses carry the deterministic trial outcome and a note that a judge result never changes it.
+- Agent and judge traces are never merged. Judge responses carry the stored trial outcome and a fixed note (corrected in M6.1): the judge is one non-critical assertion that cannot override a deterministic check or cause a critical violation, but counts toward the outcome (failed, inconclusive, or an error when its response is invalid).
 - Not exposed: the trial's raw domain evidence (conversation, backend ledger), run manifests (authorization code, environment), cost summary
   documents and raw judge call records.
 
@@ -981,7 +981,7 @@ Errored trials are explained as harness problems, never as agent failures; deter
 
 **Limits.** The table scrolls inside its panel below about 1280 px; filters take two rows at 1440 px; no suite dropdown; no span inspector, judge panel or comparison yet (M4.3, M4.4).
 
-### 5.8 Trace inspector and advisory judge panel (M4.3)
+### 5.8 Trace inspector and groundedness judge panel (M4.3)
 
 **What.** Two panels on the trial page over the existing `GET /trials/{id}/trace` and `GET /trials/{id}/judge`. No backend, schema or dependency change. Each panel
 loads on its own (`useApi`), so a failed trace or judge request shows its error and Retry inside that panel while the trial's outcome and assertions stay visible.
@@ -998,7 +998,7 @@ opaque provider blocks can carry reasoning. Exception messages (which can quote 
 12,000 characters. Nothing is logged. None of this is access control: the browser already holds the response, so authentication and evidence-access controls remain a
 prerequisite for any non-local use (runbook, security limitations).
 
-**Judge semantics are displayed, not reinterpreted.** The panel states the judge's scope word for word, shows the deterministic trial outcome first, and prints status and verdict
+**Judge semantics are displayed, not reinterpreted.** The panel states the judge's scope word for word, shows the stored trial outcome first (the judge counts toward it as one non-critical assertion; M6.1 corrected the earlier "advisory, never changes it" wording), and prints status and verdict
 exactly as stored. Colour follows the judge's own mapping in `judge_assertion` (supported pass, unsupported or contradicted fail, uncertain or not assessed inconclusive, invalid
 response or judge error ERROR; "no assessable claims" is neutral because it passes only vacuously), but the label is always the stored word. The run verdicts are unchanged: the first v3 run is still FAIL with zero critical violations and the
 later v3 run PASS.

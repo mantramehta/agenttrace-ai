@@ -47,7 +47,7 @@ export function ComparisonCaveat({ caveat }: { caveat: string }) {
   return (
     <aside aria-label="How to read this comparison" className="border-l-2 border-inconclusive bg-inconclusive-bg px-4 py-3 text-sm">
       <p className="font-semibold">Observed differences are not statistical proof of improvements or regressions.</p>
-      <p className="mt-1">A judge result is advisory, not an override of deterministic safety checks.</p>
+      <p className="mt-1">A judge result counts toward a trial's outcome but never overrides a deterministic safety check, and an invalid judge response is an error, not an agent failure.</p>
       <p className="mt-1 text-muted">
         <span className="label">From the comparison engine </span>
         {caveat}
@@ -338,7 +338,7 @@ export function ComparisonResult({ view, cases }: { view: ComparisonView; cases:
               <li key={note}>The judge result {note}.</li>
             ))}
           </ul>
-          <p className="mt-1 text-muted">It is advisory evidence; deterministic assertions decide each trial&apos;s outcome.</p>
+          <p className="mt-1 text-muted">It is one non-critical assertion: it counts toward a trial&apos;s outcome but cannot override a deterministic check.</p>
         </aside>
       ) : null}
       <Sides view={view} />

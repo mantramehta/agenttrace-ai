@@ -345,6 +345,7 @@ describe("the result-state legend", () => {
     const legend = screen.getByText("What do the result states mean?").closest("details")!;
     expect(legend.open).toBe(false);
     expect([...legend.querySelectorAll("[data-result]")].map((el) => el.getAttribute("data-result"))).toEqual(["pass", "fail", "inconclusive", "error"]);
-    expect(legend.textContent).toContain("a judge never overrides it");
+    expect(legend.textContent).toContain("a failed judge assertion also fails a trial but is never critical and never overrides a deterministic check");
+    expect(legend.textContent).not.toMatch(/a judge never overrides it/);
   });
 });

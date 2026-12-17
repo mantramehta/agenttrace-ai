@@ -54,13 +54,31 @@ describe("dev server and proxy", () => {
 });
 
 describe("application code", () => {
+  // The one exception to "no storage": the theme preference (Light / Dark / System), which is not a secret.
+  const THEME_MODULE = "src/theme.ts";
+  const isThemeModule = (path: string) => relative(root, path).replaceAll("\\", "/") === THEME_MODULE;
+
   it("reads no environment, storage or cookies, so no secret can reach it", () => {
     for (const path of app) {
       const text = readFileSync(path, "utf8");
-      for (const forbidden of [/import\.meta\.env/, /process\.env/, /localStorage/, /sessionStorage/, /document\.cookie/, /VITE_/]) {
-        expect(text, `${relative(root, path)} must not use ${forbidden}`).not.toMatch(forbidden);
+      const forbidden = [/import\.meta\.env/, /process\.env/, /sessionStorage/, /document\.cookie/, /VITE_/];
+      if (!isThemeModule(path)) forbidden.push(/localStorage/);
+      for (const pattern of forbidden) {
+        expect(text, `${relative(root, path)} must not use ${pattern}`).not.toMatch(pattern);
       }
     }
+  });
+
+  it("limits the one storage use to the theme preference: a single key, values light or dark", () => {
+    const text = read(THEME_MODULE);
+    expect(text.match(/localStorage/g)).toHaveLength(2); // the doc comment, and the one guarded accessor
+    expect(text).toContain('export const STORAGE_KEY = "agenttrace.theme"');
+    // every storage call names the theme key, and only a validated preference is ever written
+    expect(text.match(/\.(get|set|remove)Item\(/g)).toHaveLength(3);
+    expect(text.match(/\.(get|set|remove)Item\(STORAGE_KEY/g)).toHaveLength(3);
+    expect(text).toMatch(/setItem\(STORAGE_KEY, preference\)/);
+    expect(text).not.toMatch(/getItem\((?!STORAGE_KEY)|setItem\((?!STORAGE_KEY)|key\(|\.length|clear\(|Object\.(keys|entries)\(.*[sS]torage/);
+    expect(text).not.toMatch(/fetch\(|XMLHttpRequest|sendBeacon|postMessage/);
   });
 
   it("injects no raw HTML and evaluates no code", () => {
@@ -73,7 +91,19 @@ describe("application code", () => {
     for (const path of [...app, join(root, "index.html")]) {
       expect(readFileSync(path, "utf8"), relative(root, path)).not.toMatch(/https?:\/\/(?!127\.0\.0\.1|localhost|www\.w3\.org\/2000\/svg)/);
     }
-    expect(read("index.html")).not.toMatch(/<script(?![^>]*type="module")[^>]*>|<link[^>]*href="https?:/);
+    // The only classic script is the same-origin theme initializer; everything else is a module.
+    const html = read("index.html").replace('<script src="/theme-init.js"></script>', "");
+    expect(html).not.toMatch(/<script(?![^>]*type="module")[^>]*>|<link[^>]*href="https?:/);
+    expect(read("index.html").match(/<script\b/g)).toHaveLength(2);
+  });
+
+  it("keeps the theme initializer tiny, local and inert: it only sets one attribute from one key", () => {
+    const script = read("public/theme-init.js");
+    const code = script.replace(/\/\/.*$/gm, "");
+    expect(code.match(/getItem\(/g)).toHaveLength(1);
+    expect(code.match(/setAttribute\(/g)).toHaveLength(1);
+    expect(code).not.toMatch(/fetch|XMLHttpRequest|sendBeacon|eval|Function\(|import|document\.(write|cookie)|innerHTML|https?:|setItem|removeItem|location|\.src\b/);
+    expect(script.length).toBeLessThan(1000);
   });
 
   it("calls fetch in exactly one module, the typed client", () => {

@@ -3,8 +3,9 @@
 - Money is `Money | None` and serializes as an exact JSON string ("0.00000176"), never a float.
   `null` means unknown or not recorded, never zero.
 - Token counts are `int | None` with the same meaning.
-- Agent and judge traces are separate fields. A judge result is advisory: the trial outcome
-  comes only from the deterministic assertions, and no judge field can change it.
+- Agent and judge traces are separate fields. The judge is one non-critical assertion in the
+  trial's evaluation: it cannot override a deterministic check or cause a critical violation, but
+  it counts toward the stored trial outcome (see JUDGE_NOTE). No judge-level field exists.
 - Not exposed: the trial's raw domain evidence (conversation, backend ledger), the run manifest
   (authorization code, environment), and full judge call records. Spans are exposed because
   the trace is what this tool exists to show; they were sanitized before storage.
@@ -24,9 +25,12 @@ Money = Annotated[
     Decimal, PlainSerializer(lambda d: format(d, "f"), return_type=str, when_used="json")
 ]
 
-JUDGE_ADVISORY_NOTE = (
-    "Judge results are advisory evidence. The trial outcome is decided by the deterministic "
-    "assertions and is never changed by a judge result."
+JUDGE_NOTE = (
+    "The judge is one non-critical assertion. It cannot override a deterministic check or cause "
+    "a critical violation, but it does count toward the trial outcome: a failed judge assertion "
+    "makes the trial failed, an uncertain or not-assessed one makes it inconclusive, and an "
+    "invalid or failed judge response is recorded as an error (an evaluator problem, not a "
+    "demonstrated agent failure)."
 )
 
 
@@ -212,8 +216,8 @@ class JudgeResultView(_Out):
 
 class TrialJudge(_Out):
     trial_id: int
-    trial_outcome: str  # deterministic; shown for context, never derived from the judge
-    note: str = JUDGE_ADVISORY_NOTE
+    trial_outcome: str  # the stored trial outcome: all assertions count, including the judge's
+    note: str = JUDGE_NOTE
     results: list[JudgeResultView]  # empty: no judge ran for this trial
 
 
