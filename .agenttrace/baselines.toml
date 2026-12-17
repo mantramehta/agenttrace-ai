@@ -26,9 +26,12 @@ evidence_required_paths = [
   "uv.lock",
 ]
 
-# Added by an approved baseline PR (M5.4), for example:
-# [suites.shopdesk-refunds]
-# version_file = "src/shopdesk/versions/v2.toml"
-# baseline_dir = "evidence/baselines/shopdesk-refunds/<run id>"
-# baseline_tree_sha256 = "<python -m agenttrace.gate.cli digest <baseline_dir>>"
-# judge_failures = "review"
+# APPROVED BASELINE (SMOKE-ONLY): 1 RAG case x 1 trial. See evidence/baselines/shopdesk-rag/README.md.
+# It demonstrates the gate; it is not comprehensive regression coverage, and saved JSON does not
+# authenticate a provider execution. It is a SANITIZED PUBLIC COPY of the original run (opaque
+# provider thinking-block signatures removed), so the digest below is the copy's own digest.
+[suites.shopdesk-rag]
+version_file = "src/shopdesk/versions/v3.toml"
+baseline_dir = "evidence/baselines/shopdesk-rag/run-20261214t120914z-38028e82"
+baseline_tree_sha256 = "a33f79b5b99f944d54a1434740447e2e500fdeabb6739d986e0b6038a407ddc3"
+judge_failures = "review"

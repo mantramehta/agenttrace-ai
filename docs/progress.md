@@ -37,7 +37,7 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5.1 | CI regression gate architecture and policy (design only) | done; approved with binding corrections | 2026-12-16 | proposal reviewed in session; corrections applied in M5.2 |
 | M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done, committed (`80991d7`), CI green | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
 | M5.3 | PR regression gate workflow (`agent-gate.yml`, `agenttrace.gate.pr`) | done, committed (`4b9d843`), CI green; installed but **inactive** until a baseline is approved | 2026-12-17 | [M5.3 log](#m53--pr-regression-gate-workflow) |
-| M5.4 | First GitHub run, baseline feasibility, operator guide, external example | done, committed; gate verified on GitHub as NOT_EVALUATED; baseline option A selected (smoke-level), **not yet committed** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
+| M5.4 | First GitHub run, baseline feasibility, operator guide, external example, smoke baseline approval | done; docs `d50dbc5`; smoke baseline (sanitized copy of `38028e82`, 1x1) approved in the baseline commit; **no evaluated GitHub run yet** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
 | M6 | Security, deployment and demo readiness | not started | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
@@ -93,6 +93,30 @@ $ actionlint (agent-gate.yml, ci.yml, the external example)          no problems
 $ zizmor --offline --persona=auditor (both gate workflows)           no findings (the example first lacked a concurrency group; added)
 runs/: all 64 files byte-identical to the pre-M5.2 snapshot
 ```
+
+### M5.4 baseline approval (2026-12-17)
+
+**Decision:** option A, the existing v3 RAG PASS run `run-20261214t120914z-38028e82` as a **smoke-level** baseline (1 case x 1 trial), conditional on a
+publication review. No new paid run.
+
+**Publication review.** No credentials, local paths, user or host names, IPs, e-mail addresses or real personal data (1,224 strings scanned; the customer is
+the fictional "Avery Example"). One finding: 9 opaque provider **thinking-block signatures** (empty `thinking` text) in the trial record. They are read only by
+the live LLM client when it replays a conversation to the provider; no validator, evaluator, judge or gate rule reads them. So the baseline is a
+**sanitized public copy**: each signature was replaced with `REDACTED-FOR-PUBLICATION: opaque provider thinking-block signature, sha256 <hex of the
+original>`. Re-serializing the unmodified record reproduces its bytes exactly; after the change every other value is identical, and the other five files are
+byte-identical. The copy passes the full validators, and its RunResult, evaluation, judge result, trace summary, judge instrument, costs, exchange ids and
+version identity equal the original's. It is **not byte-identical**: digest `a33f79b5b99f944d54a1434740447e2e500fdeabb6739d986e0b6038a407ddc3` (the original,
+untouched in `runs/live`, is `dc6624556fc9…`). The README beside it says so.
+
+**Approval content.** The run directory and a smoke-only README under `evidence/baselines/shopdesk-rag/`, the `[suites.shopdesk-rag]` pointer entry
+(`version_file` v3, `judge_failures = "review"`), and a CI drift test: validates the committed baseline, checks the pinned digest, PASS with 0 errored trials and
+0 critical violations, 1x1, exactly one baseline, the README labels, and that no signature remains. No `.gitignore` change was needed (`evidence/` is not
+ignored; `runs/` still is). Preview with the working tree as base: `not_required` / NOT_EVALUATED, baseline validated. A one-byte change gives
+`BASELINE_DIGEST_MISMATCH`, and the drift test fails on it.
+
+**Candidate compatibility (planned 1x1 run, plan step only, no call).** Suite, case, trials per case, assertion ids, kinds and criticality, version v3 and config
+`0d1ed80e…`, model and limits, judge settings and template `groundedness-v2`, corpus fingerprint: all equal to the baseline's. Budget at a $0.10 cap: agent
+$0.0724, judge $0.0271, embeddings $0.00056, at most 6 requests; the smallest accepted cap is $0.06. Expected cost about $0.00125.
 
 ## M5.3 — PR regression gate workflow
 

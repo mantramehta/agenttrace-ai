@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from agenttrace.gate.pr_config import BASELINES_DIR, CANDIDATES_DIR, load_config
+from agenttrace.gate.evidence import load_evidence
+from agenttrace.gate.pr_config import BASELINES_DIR, CANDIDATES_DIR, check_tree, load_config
+from agenttrace.runner.models import TrialOutcome
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "agent-gate.yml"
@@ -208,11 +210,44 @@ def test_ci_yml_jobs_are_untouched_by_the_gate() -> None:
     assert "agenttrace.gate" not in ci
 
 
-def test_the_committed_pointer_is_the_bootstrap_state_and_no_evidence_is_committed() -> None:
+def test_the_committed_pointer_names_exactly_the_approved_smoke_baseline() -> None:
     config = load_config(ROOT)
-    assert config is not None and config.suites == {}  # no fabricated approved baseline
+    assert config is not None and list(config.suites) == ["shopdesk-rag"]
+    suite = config.suites["shopdesk-rag"]
+    assert suite.version_file == "src/shopdesk/versions/v3.toml"
+    assert suite.baseline_dir.endswith("/run-20261214t120914z-38028e82")
+    assert suite.judge_failures == "review"
     assert "src/shopdesk/" in config.gate.evidence_required_paths
-    assert not (ROOT / BASELINES_DIR).exists() and not (ROOT / CANDIDATES_DIR).exists()
+    pointer = (ROOT / ".agenttrace" / "baselines.toml").read_text(encoding="utf-8")
+    assert "SMOKE-ONLY" in pointer
+
+
+def test_the_approved_baseline_is_intact_approvable_and_labelled_smoke_only() -> None:
+    """Editing the committed baseline, or adding another one without approval, fails CI here."""
+    config = load_config(ROOT)
+    assert config is not None
+    suite = config.suites["shopdesk-rag"]
+    run_dir = check_tree(ROOT, suite.baseline_dir, directory=True)  # no symlinks, inside the repo
+    evidence = load_evidence(run_dir)  # the full cross-file validation
+    assert evidence.tree_sha256 == suite.baseline_tree_sha256
+    result = evidence.run.result
+    assert result.run_id == run_dir.name and result.suite_id == "shopdesk-rag"
+    assert result.status.value == "completed" and result.verdict.value == "PASS"
+    assert result.counts[TrialOutcome.ERRORED] == 0 and result.critical_violations == 0
+    assert (result.trials_per_case, len(result.case_ids)) == (1, 1)  # smoke-level: say so
+    assert {p.name for p in (ROOT / BASELINES_DIR).iterdir()} == {"shopdesk-rag"}
+    assert {p.name for p in (ROOT / BASELINES_DIR / "shopdesk-rag").iterdir()} == {
+        "README.md",
+        run_dir.name,
+    }
+    readme = (ROOT / BASELINES_DIR / "shopdesk-rag" / "README.md").read_text(encoding="utf-8")
+    assert "SMOKE-ONLY" in readme and "do **not** authenticate a provider execution" in readme
+    assert "not byte-identical" in readme and suite.baseline_tree_sha256 in readme
+    # The published copy holds no opaque provider signature, only the documented markers.
+    record = (run_dir / "trials" / "policy-window-then-refund--t0.json").read_text("utf-8")
+    assert record.count("REDACTED-FOR-PUBLICATION: opaque provider thinking-block signature") == 9
+    assert "CAQS" not in record
+    assert not (ROOT / CANDIDATES_DIR).exists()  # no candidate is committed by approval
 
 
 def test_codeowners_routes_every_trust_decision_and_says_it_enforces_nothing() -> None:

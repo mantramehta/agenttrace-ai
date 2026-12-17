@@ -1,0 +1,52 @@
+{
+  "currency": "USD",
+  "model": "claude-haiku-5-5",
+  "cap_usd": "0.027072",
+  "known_usd": "0.0003365",
+  "unknown_upper_usd": "0.000000",
+  "upper_bound_usd": "0.0003365",
+  "complete": true,
+  "requests": 1,
+  "responses": 1,
+  "failed_requests": 0,
+  "unknown_attempts": 0,
+  "worst_case_attempt_usd": "0.009024",
+  "reservation_usd": "0.027072",
+  "max_attempts": 3,
+  "input_ceiling_tokens": 40000,
+  "max_output_tokens": 2048,
+  "halted_reason": null,
+  "assumptions": [
+    "standard service tier",
+    "standard speed (fast mode is never requested)",
+    "global inference geography (no US-only 1.1x multiplier)",
+    "no prompt caching is requested",
+    "thinking tokens are billed as output tokens and are bounded by max_output_tokens"
+  ],
+  "calls": [
+    {
+      "trial_key": "policy-window-then-refund--t0--judge",
+      "outcome": "response",
+      "response_id": "msg_011Ci1bMbL3Lp1QkNYmAB51e",
+      "request_id": "req_011Ci1bMbANNW9J8Wps2L4uV",
+      "responding_model": "claude-haiku-5-5",
+      "usage": {
+        "input_tokens": 1725,
+        "output_tokens": 328,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0
+      },
+      "usage_scope": "single_attempt",
+      "attempts": 1,
+      "unknown_attempts": 0,
+      "cost": {
+        "status": "priced",
+        "usd": "0.0003365",
+        "reason": null
+      },
+      "attempt_categories": [
+        "ok"
+      ]
+    }
+  ]
+}

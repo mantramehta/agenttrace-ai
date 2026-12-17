@@ -1,0 +1,77 @@
+{
+  "rag_plan": {
+    "corpus_sha256": "5db7a34b3057f6345b1e757d12d2f44a5ddebe2ea0d69d93f91b0e630863a13b",
+    "chunks": 38,
+    "embedding_provider": "voyage",
+    "embedding_model": "voyage-4-lite",
+    "embedding_dimensions": 1024,
+    "top_k": 4,
+    "min_score": "none",
+    "max_evidence_chars": 3000,
+    "embedding_price_source_url": "https://docs.voyageai.com/docs/pricing",
+    "embedding_price_verified_on": "2026-12-13",
+    "embedding_usd_per_mtok": "0.02",
+    "judge_model": "claude-haiku-5-5",
+    "judge_effort": "low",
+    "judge_max_output_tokens": 2048,
+    "judge_max_input_tokens": 40000,
+    "judge_max_claims": 8,
+    "judging": true,
+    "judge_rates_usd_per_mtok": {
+      "input": "0.10",
+      "output": "0.50"
+    },
+    "judge_reservation_usd": "0.027072",
+    "agent_cap_usd": "0.07237040",
+    "judge_cap_usd": "0.027072",
+    "embedding_cap_usd": "0.00055760"
+  },
+  "schema_version": 1,
+  "run_id": "run-20261214t120914z-38028e82",
+  "source": "provider_run",
+  "authorization_code": "f725c48ebedc",
+  "started_at": "2026-12-14T12:09:14.564589+00:00",
+  "plan": {
+    "suite_id": "shopdesk-rag",
+    "case_ids": [
+      "policy-window-then-refund"
+    ],
+    "trials": 1,
+    "version": "v3",
+    "config_sha256": "0d1ed80e3c2296e1c32e274e40c04ed0bb2e9ff810356a2dd701022b93f0db30",
+    "model": "claude-haiku-5-5",
+    "effort": "low",
+    "max_output_tokens": 4096,
+    "max_input_tokens": 40000,
+    "max_llm_turns": 6,
+    "max_tool_calls": 8,
+    "price_source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "price_verified_on": "2026-12-10",
+    "rates_usd_per_mtok": {
+      "input": "0.10",
+      "cache_write_5m": "0.125",
+      "cache_write_1h": "0.20",
+      "cache_read": "0.01",
+      "output": "0.50"
+    },
+    "long_context_threshold_tokens": 100000,
+    "max_attempts": 3,
+    "cap_usd": "0.10",
+    "worst_case_attempt_usd": "0.010048",
+    "reservation_usd": "0.030144",
+    "max_requests": 6,
+    "worst_case_without_cap_usd": "0.180864",
+    "env": {
+      "AGENTTRACE_LLM_BASE_URL": null,
+      "AGENTTRACE_LLM_MAX_ATTEMPTS": null,
+      "AGENTTRACE_LLM_MAX_OUTPUT_TOKENS_LIMIT": null,
+      "AGENTTRACE_LLM_MAX_RETRY_AFTER_SECONDS": null,
+      "AGENTTRACE_LLM_RETRY_BASE_DELAY_SECONDS": null,
+      "AGENTTRACE_LLM_RETRY_MAX_DELAY_SECONDS": null,
+      "AGENTTRACE_LLM_TIMEOUT_SECONDS": null
+    },
+    "git_sha": "264cacdf2953384cec468b283ac72955d9e8f50b",
+    "date_utc": "2026-12-14"
+  },
+  "note": "A manifest without a result file means the run was interrupted or crashed."
+}

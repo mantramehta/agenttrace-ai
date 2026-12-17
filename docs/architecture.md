@@ -1142,8 +1142,10 @@ branch or re-evaluate); "Gate reasons" are the M5.2 reason codes for an evaluate
 
 **Operating it (M5.4).** The procedures (approving and updating a baseline, supplying candidates, reading results, recovery, required checks) and an
 external-repository example are in [ci-gate.md](ci-gate.md) and [examples/agent-gate.external.yml](examples/agent-gate.external.yml). The workflow has run
-on GitHub (draft PR #1): `NOT_EVALUATED`, state `inactive`. No baseline is approved yet, so the gate has not evaluated anything on GitHub; the approval
-procedure was verified end to end in a scratch clone only.
+on GitHub (draft PR #1): `NOT_EVALUATED`, state `inactive`. A **smoke-level** baseline is now approved: suite `shopdesk-rag`, 1 case x 1 trial, a
+sanitized public copy of run `38028e82` with the opaque provider thinking-block signatures replaced by documented markers (no validator, evaluator,
+judge or gate rule reads them), digest `a33f79b5…ddc3`. Until a PR supplies a candidate, every PR is `not_required` / NOT_EVALUATED; no evaluated gate
+run has happened on GitHub yet (M5.5).
 
 **Local verification.** Unit tests build real git histories (base, PR branch, merges, rebases, base drift) with synthetic run directories. A Linux container
 simulation executed the workflow's own `run:` steps against ten synthetic PRs (inactive, base predating the gate, correct candidate, regression, evidence for
