@@ -102,7 +102,7 @@ changes a deterministic result (section 3.10).
 | Groundedness judge | A separate LLM request that checks the answer's policy claims against the passages the agent received | Built, used for real runs |
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
 | React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and advisory judge panel (M4.3), comparisons (M4.4) |
-| CI agent-regression gate | Run and compare on demand, fail on regressions | Planned (M5) |
+| CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); GitHub Actions integration planned (M5.3) |
 | Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
 
 ### Packages
@@ -545,8 +545,10 @@ retrieval ranking was close (the right passage ranked first in one run and secon
   authoritative. PostgreSQL concepts are explained in §5 as they are introduced.
 - **FastAPI (M3.5, done):** read-only endpoints over the database (§5.4). Local only, with no authentication yet. M3 closed in §5.5 (M3.6).
 - **CI:** offline lint + tests on every push (M0). A second job (M3.3) runs migrations, the drift guard and every `postgres` test against a
-  PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A live regression workflow
-  (the M5 gate), using a secret API key, runs on demand. A frontend job (M4.1) typechecks, lints, tests and builds the dashboard with no secrets.
+  PostgreSQL 18 service container with throwaway credentials. Neither job has secrets or calls a provider. A frontend job (M4.1) typechecks,
+  lints, tests and builds the dashboard with no secrets. The M5 regression gate is **offline** (§5.10): it compares saved run directories and
+  makes no provider call; paid runs stay disabled in CI (the live CLI refuses to run there; decided at M5.1, superseding an earlier plan for a
+  live workflow with a secret key).
 - **Deployment (M6):** a **read-only** public dashboard of persisted real runs, after authentication and evidence-access controls exist. No public endpoint triggers paid LLM calls.
 
 ## 4. Decision log
@@ -1026,3 +1028,47 @@ way and shows it only when the exact difference is unknown. (Found while buildin
 
 **Limits.** The list's suite narrowing and the side summaries depend on `GET /runs/{id}`; there is no suite list endpoint. Only four comparable ordered pairs exist in the
 stored data (v1 ↔ v2 refunds, first ↔ later v3 RAG); the other states are covered by synthetic tests.
+
+### 5.10 Offline regression gate (M5.2)
+
+**What.** `agenttrace.gate` (`python -m agenttrace.gate.cli check|digest`) decides whether a candidate run may replace an approved baseline run in CI.
+Inputs are two saved run directories plus explicit expectations: the baseline's pinned tree digest, and the candidate's expected `config_sha256` and git
+commit. Everything is required; there is no unverified mode. No network, database, API key or provider call; nothing is written except an optional new
+JSON report. No GitHub workflow yet (M5.3).
+
+**Reuse.** Evidence is read and cross-checked by `persistence.read_run_directory` + `validate_run` (the M3.4 import validators; `provider_run` only), compared
+by the unchanged `compare_runs`, and costs are combined by `compare.combine_costs`, which `load_run` now uses too (the extraction is a pure refactor: same
+figures). The gate adds only the trust checks, a few comparability checks and the policy.
+
+**Decisions and exit codes.** PASS 0, REGRESSION 1, INCONCLUSIVE 2, ERROR 3. The decision is derived from the reason list (most severe effect wins) and
+re-checked by the report model, so a report cannot say PASS next to a blocking reason, and a PASS needs both runs and a comparison.
+
+**Phase order** (a later phase runs only if no earlier phase found an ERROR):
+1. *Integrity:* both directories exist, are digested, validate, and are unchanged between the digest and the end of validation (`INPUT_NOT_FOUND`, `ARTIFACT_INVALID`).
+2. *Trust:* baseline digest equals the pinned one; candidate's recorded config and git identity equal the expected ones; different run; no shared trace
+   or provider request/response ids; the baseline is approvable (completed, no errored trial, no critical violation; known non-critical failures are
+   allowed and reported); no judge assertion marked critical. All failed checks are reported.
+3. *Comparability, without the completeness requirement:* same suite and cases, same trials per case, same assertion ids per case (as the engine), same
+   kind and criticality per assertion id, same judge instrument (manifest judge settings and the template recorded in every judge result).
+4. *Policy, on the recorded trials:* REGRESSION for any candidate critical violation or more trials with a failed deterministic assertion than the baseline
+   in some case; INCONCLUSIVE for more judge-only failures (`--judge-failures review`, the default; `block` makes it a REGRESSION), an incomplete
+   candidate, or any errored or inconclusive candidate trial (strict). `compare_runs` runs only for a completed candidate. A proven failure is a REGRESSION
+   even in an incomplete or errored candidate (as in `aggregate`); the incompleteness and errors are listed beside it. A case the engine labels
+   `observed_regression` can never end as PASS (a safety net reports `OBSERVED_REGRESSION_UNCLASSIFIED` if no rule fired).
+
+**Deterministic versus judge-derived.** A trial has a *deterministic failure* when some failed assertion is not a `groundedness_judge` assertion; a
+*judge-only failure* when all its failed assertions are judge assertions; a *judge error* when its judge assertion is ERROR (the trial is then `errored`).
+Critical violations come from deterministic assertions only. The engine's labels count both kinds together as proven failures; the gate reports both the
+label and the split counts.
+
+**Report.** Deterministic JSON (fixed field order, no clock): decision, exit code, policy, expectations, provenance checks, sorted reasons (stable codes,
+fixed text), both sides' identities, per-file SHA-256 and cost evidence (decimal strings; `complete: false` means only bounds are known), per-case counts,
+the unchanged `RunComparison`, the caveat and the limitations. The console summary is ASCII.
+
+**Limits, stated in every report.** The gate checks consistency and *recorded* identities. It does not authenticate provider responses and cannot prove the
+agent ran, or ran at the recorded commit: an internally consistent directory can be fabricated (the authorization code is an unkeyed hash). Assertion
+implementations are matched by id, kind and criticality only. Decisions are policy applied to observed counts, not statistics. Costs are never gated.
+
+**On the stored runs** (read-only, all 25 ordered pairs): v1 ↔ v2 refunds INCONCLUSIVE (6 inconclusive `claims` trials per run); first ↔ later v3 ERROR
+`JUDGE_INSTRUMENT_DIFFERS` (judge template `groundedness-v1` vs `groundedness-v2`: the earlier "observed fix" came from an evaluator change); 16 pairs
+`NOT_COMPARABLE`; 5 `SAME_RUN`. PASS and REGRESSION are shown with synthetic evidence only.

@@ -34,13 +34,57 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M4.2 | Runs list, run details, trial evidence | done, committed (`707b30e`), CI green | 2026-12-16 | [M4.2 log](#m42--runs-run-details-and-trial-evidence) |
 | M4.3 | Trace and span inspector, advisory judge panel | done after a privacy review, committed (`c579aa5`), CI green | 2026-12-16 | [M4.3 log](#m43--trace-inspector-and-advisory-judge-panel) |
 | M4.4 | Run comparisons and regression analysis | done, committed, CI green. **M4 is functionally complete for local use, pending the final dashboard review.** | 2026-12-16 | [M4.4 log](#m44--comparisons-and-regression-analysis) |
-| M5 | CI agent-regression gate | not started | | |
+| M5.1 | CI regression gate architecture and policy (design only) | done; approved with binding corrections | 2026-12-16 | proposal reviewed in session; corrections applied in M5.2 |
+| M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done (not committed) | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
 | M6 | Security, deployment and demo readiness | not started | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M5.2 — Offline regression gate core and CLI
+
+**Scope:** `src/agenttrace/gate/` (evidence, policy, report, CLI), synthetic gate fixtures and tests, docs. **Not built (M5.3):** GitHub Actions
+integration, committed baseline or candidate directories, CODEOWNERS, PR automation. No frontend, API, schema, migration or dependency change. No
+stored run changed. No Anthropic or Voyage call. Not committed. Design: architecture §5.10.
+
+**M5.1 corrections applied.** (A) Phase order is integrity → trust → comparability (without the completeness requirement) → policy on the recorded
+trials; `compare_runs` is called only for a completed candidate, so an incomplete candidate is INCONCLUSIVE (or REGRESSION when a recorded trial
+proves one), never a comparison ERROR. (B) Deterministic failures, judge-only failures, judge errors, critical violations and errored or inconclusive
+trials are counted separately; only deterministic evidence produces a REGRESSION by default; a judge-only increase is INCONCLUSIVE (review); the
+engine's `observed_regression` label can never end as PASS. (C) Every report and summary states that the gate does not authenticate provider
+responses or prove execution at the recorded commit. (D) Offline only.
+
+**Change to existing code.** `runner/compare.py`: the cost-combining part of `load_run` moved into `combine_costs` (pure refactor, same figures;
+`load_run` calls it, and the gate builds cost evidence from the already-validated records instead of parsing the files again). Comparison semantics
+are unchanged (`test_compare` unchanged and passing; the PostgreSQL API tests use the engine and pass).
+
+**Evidence (2026-12-16, local, Windows).**
+```
+$ uv run pytest -q                                  1562 passed, 136 deselected   (1495 before; +67 in test_gate.py)
+$ uv run pytest -q tests/unit/test_gate.py          67 passed
+$ uv run --env-file .env pytest -m postgres -q      136 passed
+$ uv run ruff check .                               All checks passed!
+$ uv run ruff format --check .                      182 files already formatted
+$ uv lock --check                                   Resolved 41 packages (no dependency change)
+$ uvx pyright (gate, compare.py, gate tests)        0 errors, 0 warnings, 0 informations
+```
+Tests bite: 17 deliberate bugs, planted one at a time (bytecode caches cleared, each file restored byte-for-byte), were all caught: judge failures
+counted as deterministic; `compare_runs` on an incomplete candidate; critical violations ignored; inconclusive trials passed; judge template mismatch
+ignored; reused evidence accepted; baseline digest not verified; candidate git sha not verified; errored trials passed; a judge-only increase as a
+warning only; a baseline with a critical violation approved; assertion criticality drift ignored; ERROR exiting 2; a digest that ignores file paths
+(first MISSED: the rename test changed the sort order too; fixed with an order-preserving rename); report overwrite allowed; the embedding
+upper bound dropped from costs.
+
+**Historical runs (read-only).** The CLI over all 25 ordered pairs of the five stored runs (expectations taken from each candidate's recorded manifest,
+reports written to a scratch directory): v1 ↔ v2 refunds **INCONCLUSIVE** (exit 2, `CANDIDATE_TRIALS_INCONCLUSIVE`: 6 `claims` trials per run);
+first ↔ later v3 **ERROR** (exit 3, `JUDGE_INSTRUMENT_DIFFERS`: templates `groundedness-v1` vs `-v2`); 16 pairs `NOT_COMPARABLE`; 5 `SAME_RUN`.
+SHA-256 of all 64 files under `runs/` before and after: byte-identical.
+
+**Limitations.** No stored pair yields PASS or REGRESSION; those are shown with synthetic evidence only. The gate verifies consistency and recorded
+identities, not authenticity. Same-identity changes to assertion code are not detected. One extra failing trial is enough to block (conservative, not
+statistical).
 
 ## M4.4 — Comparisons and regression analysis
 
