@@ -259,6 +259,7 @@ def good_env(static_dir: Path) -> dict[str, str]:
         "AGENTTRACE_DB_NAME": "demo",
         "AGENTTRACE_DB_USER": "agenttrace_demo_ro",
         "AGENTTRACE_DB_PASSWORD": "x" * 20,
+        "AGENTTRACE_DB_SSLMODE": "verify-full",
     }
 
 
@@ -290,6 +291,32 @@ def test_unsafe_configuration_is_refused(
     with pytest.raises(PublicConfigError) as caught:
         server.load_public_settings({**good_env(static_dir), **change})
     assert reason in str(caught.value)
+
+
+def test_render_port_is_used_and_the_explicit_setting_wins(static_dir: Path) -> None:
+    env = good_env(static_dir)
+    loaded = server.load_public_settings({**env, "PORT": "10000"})
+    assert (loaded.host, loaded.port) == ("0.0.0.0", 10000)
+    assert (
+        server.load_public_settings({**env, "PORT": "10000", "AGENTTRACE_PUBLIC_PORT": "9"}).port
+        == 9
+    )
+    with pytest.raises(PublicConfigError, match="not a valid port"):
+        server.load_public_settings({**env, "PORT": "nope"})
+
+
+@pytest.mark.parametrize("mode", [None, "disable", "require", "verify-ca"])
+def test_the_public_server_refuses_anything_but_verified_tls(
+    static_dir: Path, mode: str | None
+) -> None:
+    env = good_env(static_dir)
+    env.pop("AGENTTRACE_DB_SSLMODE")
+    if mode:
+        env["AGENTTRACE_DB_SSLMODE"] = mode
+    with pytest.raises(PublicConfigError, match="verify-full"):
+        server.load_public_settings(env)
+    # the explicit local-only opt-out (the compose stack) is the sole exception
+    assert server.load_public_settings({**env, "AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB": "1"})
 
 
 def test_source_maps_in_the_frontend_are_refused(static_dir: Path) -> None:

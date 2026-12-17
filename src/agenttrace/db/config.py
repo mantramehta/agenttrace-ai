@@ -12,7 +12,7 @@ Nothing here connects to anything.
 
 import os
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -41,6 +41,7 @@ ENV_VARS: Mapping[str, str] = {
     "name": "AGENTTRACE_DB_NAME",
     "user": "AGENTTRACE_DB_USER",
     "password": "AGENTTRACE_DB_PASSWORD",
+    "sslmode": "AGENTTRACE_DB_SSLMODE",
 }
 REQUIRED = ("name", "user", "password")
 
@@ -53,6 +54,9 @@ class DatabaseSettings(BaseModel):
     name: str
     user: str
     password: SecretStr
+    # libpq's TLS mode. Unset keeps the driver default (local development). An external database
+    # (Neon) is reached with "verify-full": encrypted, certificate chain and host name checked.
+    sslmode: Literal["disable", "require", "verify-ca", "verify-full"] | None = None
 
     @field_validator("host", "name", "user")
     @classmethod
@@ -87,7 +91,21 @@ class DatabaseSettings(BaseModel):
             host=self.host,
             port=self.port,
             database=self.name,
+            query=self._tls_query(),
         )
+
+    def _tls_query(self) -> dict[str, str]:
+        if self.sslmode is None:
+            return {}
+        query = {"sslmode": self.sslmode}
+        if self.sslmode == "verify-full":
+            query["sslrootcert"] = "system"  # check the server certificate against the OS CA store
+        return query
+
+    @property
+    def uses_verified_tls(self) -> bool:
+        """True only when the connection is encrypted AND the server certificate is verified."""
+        return self.sslmode == "verify-full"
 
     @property
     def location(self) -> str:

@@ -47,8 +47,8 @@ CMD ["python", "-m", "agenttrace.demo.seed", "--allowlist", "/app/deploy/demo/ev
 # --- the public server (the default target: it must stay the LAST stage) ---------------------
 FROM base AS runtime
 COPY --from=frontend /build/frontend/dist /app/frontend/dist
-ENV AGENTTRACE_PUBLIC=1 AGENTTRACE_PUBLIC_STATIC_DIR=/app/frontend/dist AGENTTRACE_PUBLIC_PORT=8080
+ENV AGENTTRACE_PUBLIC=1 AGENTTRACE_PUBLIC_STATIC_DIR=/app/frontend/dist
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).status == 200 else 1)"]
+    CMD ["python", "-c", "import os,urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:%s/api/health' % (os.environ.get('PORT') or '8080'), timeout=4).status == 200 else 1)"]
 CMD ["python", "-m", "agenttrace.demo.server"]

@@ -5,7 +5,9 @@
     AGENTTRACE_PUBLIC_ALLOWLIST               default deploy/demo/evidence.toml
     AGENTTRACE_PUBLIC_STATIC_DIR              default frontend/dist (must hold index.html)
     AGENTTRACE_PUBLIC_MAX_CONCURRENCY         default 8, at most 10 (the database pool's size)
-    AGENTTRACE_PUBLIC_HOST / _PORT            default 0.0.0.0 / 8080 (a container's address)
+    AGENTTRACE_PUBLIC_HOST / _PORT            default 0.0.0.0 / $PORT / 8080 (a container)
+    AGENTTRACE_DB_SSLMODE                     must be verify-full (TLS with certificate checks) ...
+    AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB=1    ... unless set (local compose only)
 
     uv run python -m agenttrace.demo.server
 
@@ -102,11 +104,15 @@ def load_public_settings(environ: Mapping[str, str]) -> PublicSettings:
     if not 1 <= concurrency <= MAX_CONCURRENCY:
         problems.append(f"AGENTTRACE_PUBLIC_MAX_CONCURRENCY must be 1 to {MAX_CONCURRENCY}")
     try:
-        port = int(environ.get("AGENTTRACE_PUBLIC_PORT", 8080))
+        port = int(environ.get("AGENTTRACE_PUBLIC_PORT") or environ.get("PORT") or 8080)
     except ValueError:
         port = 0
     if not 1 <= port <= 65535:
         problems.append("AGENTTRACE_PUBLIC_PORT is not a valid port")
+    if environ.get("AGENTTRACE_DB_SSLMODE") != "verify-full" and (
+        environ.get("AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB") != "1"
+    ):
+        problems.append("the database connection must use AGENTTRACE_DB_SSLMODE=verify-full")
     if problems or allowlist is None:
         raise PublicConfigError(problems)
     return PublicSettings(

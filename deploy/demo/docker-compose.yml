@@ -56,6 +56,7 @@ services:
       AGENTTRACE_DB_NAME: agenttrace_demo
       AGENTTRACE_DB_USER: agenttrace_demo_ro
       AGENTTRACE_DB_PASSWORD: ${DEMO_RO_PASSWORD:?set DEMO_RO_PASSWORD}
+      AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB: "1"  # local private network only; a deployment uses verify-full
     ports:
       - "127.0.0.1:8080:8080"
     networks: [private]

@@ -32,6 +32,18 @@ def test_explicit_host_and_port_are_read_and_stripped() -> None:
     assert (settings.host, settings.port) == ("db.internal", 6543)
 
 
+def test_sslmode_is_optional_validated_and_reaches_the_driver_url() -> None:
+    assert DatabaseSettings.from_env(env()).sslmode is None
+    assert "sslmode" not in DatabaseSettings.from_env(env()).sqlalchemy_url.query
+    tls = DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="verify-full"))
+    assert tls.sqlalchemy_url.query == {"sslmode": "verify-full", "sslrootcert": "system"}
+    assert tls.uses_verified_tls
+    assert not DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="require")).uses_verified_tls
+    with pytest.raises(DatabaseConfigurationError, match="AGENTTRACE_DB_SSLMODE") as caught:
+        DatabaseSettings.from_env(env(AGENTTRACE_DB_SSLMODE="sometimes"))
+    assert SECRET not in str(caught.value)
+
+
 @pytest.mark.parametrize(
     "var", ["AGENTTRACE_DB_NAME", "AGENTTRACE_DB_USER", "AGENTTRACE_DB_PASSWORD"]
 )

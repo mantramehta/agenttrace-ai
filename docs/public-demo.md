@@ -136,3 +136,65 @@ Not done yet; each needs a decision.
 - Verification runs at **startup**. A database changed afterwards by someone with owner access is not re-checked until the next start; the read-only role cannot change it.
 - Concurrency is bounded per process. A distributed flood needs the platform's edge protection.
 - Saved evidence is consistent with itself and with the allowlist; it does not prove a provider call happened.
+
+## Render (free Docker web service) + Neon (free PostgreSQL): manual setup
+
+Prepared, not performed. The public server needs `AGENTTRACE_DB_SSLMODE=verify-full` and refuses
+to start without it (only the local compose file opts out). It binds `0.0.0.0` and uses Render's
+`PORT`.
+
+1. **Neon**: create a project and a database. Copy the **direct** host (not the `-pooler` one) and
+   the default owner role's credentials. Keep them out of the repository.
+2. **Seed once, from your machine, in Windows PowerShell** (the owner credentials never reach
+   Render). Passwords are typed or generated into this session's environment only: never in a
+   command line, a file or the repository. Docker's `-e NAME` (no value) copies the variable from
+   the session, so no password appears in any argument.
+
+   ```powershell
+   docker build --target seed -t agenttrace-seed .
+
+   $env:AGENTTRACE_DB_HOST = "<neon direct host, e.g. ep-xxx.region.aws.neon.tech>"  # host only: no URL, no port
+   $env:AGENTTRACE_DB_NAME = "<database name>"
+   $env:AGENTTRACE_DB_USER = "<neon owner role>"
+   $owner = Read-Host "Neon owner password" -AsSecureString
+   $env:AGENTTRACE_DB_PASSWORD = [System.Net.NetworkCredential]::new("", $owner).Password
+   $env:AGENTTRACE_DB_SSLMODE = "verify-full"
+   $env:AGENTTRACE_DEMO_RO_USER = "agenttrace_demo_ro"
+   # a new random read-only password (hex needs no escaping); it goes to the clipboard for Render
+   $env:AGENTTRACE_DEMO_RO_PASSWORD = -join ((1..32) | ForEach-Object { "{0:x}" -f (Get-Random -Maximum 16) })
+   Set-Clipboard $env:AGENTTRACE_DEMO_RO_PASSWORD
+
+   docker run --rm -e AGENTTRACE_DB_HOST -e AGENTTRACE_DB_NAME -e AGENTTRACE_DB_USER `
+     -e AGENTTRACE_DB_PASSWORD -e AGENTTRACE_DB_SSLMODE `
+     -e AGENTTRACE_DEMO_RO_USER -e AGENTTRACE_DEMO_RO_PASSWORD agenttrace-seed
+
+   # afterwards: paste the read-only password into Render, then clear the session
+   Remove-Item Env:AGENTTRACE_DB_PASSWORD, Env:AGENTTRACE_DEMO_RO_PASSWORD; Set-Clipboard " "
+   ```
+
+   All seven variables are required: the first five connect as the owner, the last two name the
+   SELECT-only role to create. `verify-full` checks the server certificate against the image's
+   system CA store (Neon's certificates are publicly signed). The seeder refuses a non-empty
+   database, and ends by connecting as the read-only role and running the full verification. The
+   seed image holds only `evidence/baselines/` and `evidence/demo/` (the two approved runs plus
+   one baseline README).
+3. **Render**: New > Web Service > this repository, runtime **Docker**, Dockerfile `./Dockerfile`
+   (the default stage is the public server), instance type **Free**. Health check path
+   `/api/health`. Environment variables (all of them; no owner password, no provider keys):
+
+   | Variable | Value |
+   |---|---|
+   | `AGENTTRACE_DB_HOST` | the Neon direct host |
+   | `AGENTTRACE_DB_NAME` | the database name |
+   | `AGENTTRACE_DB_USER` | `agenttrace_demo_ro` |
+   | `AGENTTRACE_DB_PASSWORD` | the read-only password (mark as secret) |
+   | `AGENTTRACE_DB_SSLMODE` | `verify-full` |
+
+   Do not set `PORT` (Render does) or `AGENTTRACE_PUBLIC_ALLOW_PLAINTEXT_DB`.
+4. **Check the live URL** (see "Deployment requirements"): headers, an unknown run id gives 404,
+   and the footer says "Public read-only demo".
+
+Known limits of the free tiers: Render spins the service down when idle and the first request
+waits for a cold start; Neon suspends idle compute, and the first connection after that can be
+slow. The startup check allows 5 seconds to connect, so a very cold database can make one start
+fail closed. Render then restarts the service and the next attempt normally succeeds.
