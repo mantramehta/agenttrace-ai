@@ -208,6 +208,7 @@ def test_ci_yml_jobs_are_untouched_by_the_gate() -> None:
     assert re.findall(r"^  ([a-z]+):\n    runs-on:", ci, flags=re.MULTILINE) == [
         "checks",
         "postgres",
+        "container",  # M6.2: build-only check of the public demo image
         "frontend",
     ]
     assert "agenttrace.gate" not in ci

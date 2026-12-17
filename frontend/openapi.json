@@ -340,6 +340,11 @@
             "title": "Expected Revision",
             "type": "string"
           },
+          "public": {
+            "default": false,
+            "title": "Public",
+            "type": "boolean"
+          },
           "schema_revision": {
             "anyOf": [
               {

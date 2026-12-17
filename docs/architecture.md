@@ -103,7 +103,7 @@ changes a deterministic result (section 3.10).
 | PostgreSQL and read-only API | Store runs in a database and serve them | Built for local use (M3) |
 | React dashboard | Traces, ledger and version comparison in a browser | Built: foundation (M4.1), runs, run and trial screens (M4.2), trace inspector and groundedness judge panel (M4.3), comparisons (M4.4), theme selector and judge wording correction (M6.1) |
 | CI agent-regression gate | Gate a candidate run against an approved baseline run; fail closed on regressions, missing evidence or untrusted inputs | Offline gate core and CLI built (M5.2, §5.10); PR workflow built and inactive until a baseline is approved (M5.3, §5.11); baseline workflow and external example planned (M5.4) |
-| Security, deployment and demo readiness | Authentication, access controls, a read-only public demo of stored real runs; no public endpoint starts paid calls | Planned (M6) |
+| Security, deployment and demo readiness | A read-only public demo of approved, sanitized, fictional runs; authentication and deployment only if needed | Public demo built and verified locally (M6.2, §5.12); **not deployed**; no host chosen |
 
 ### Packages
 
@@ -1151,3 +1151,23 @@ run had happened when this was written; M5.5 then evaluated one: draft PR #2 (an
 simulation executed the workflow's own `run:` steps against ten synthetic PRs (inactive, base predating the gate, correct candidate, regression, evidence for
 the wrong version, missing evidence, stale evidence, history rewritten after evaluation, missing approved baseline, malicious PR helper) with real `git clone`
 checkouts; `actionlint` and `zizmor` (one-off `uvx`, not dependencies) report no problems.
+
+### 5.12 Public read-only demo (M6.2)
+
+**What.** A public demonstration of approved, sanitized, fictional ShopDesk data: one origin serving the built frontend and the read-only API (`python -m agenttrace.demo.server`), over a
+**separate** demo database, as a **SELECT-only** role. Full description, controls, setup and refresh procedure: [public-demo.md](public-demo.md). Local development is unchanged: public mode is
+opt-in (`create_app(public=True, api_prefix="/api")`), and nothing in the default path imports the demo package.
+
+**Approved data.** `deploy/demo/evidence.toml` lists evidence *directories* with exact SHA-256 tree digests, the suite and the verdict. A run id alone approves nothing: the sanitized public copy of the
+baseline and its private original share an id (`…38028e82`) and differ in digest (`a33f…` versus `dc66…`). The two runs are the smoke-level baseline (PASS) and the sanitized M5.5 candidate
+(INCONCLUSIVE, judge response invalid, 14 of 14 deterministic checks passed). The candidate's public copy is committed under `evidence/demo/` (byte-identical to the files on draft PR #2, which was not touched).
+
+**Trust boundaries.** The seeder (owner credentials, trusted operator) validates every directory before writing, refuses non-empty databases, imports with the existing importer, records the manifest in the database
+comment, creates the read-only role and re-verifies **as that role**. The public server holds only the read-only credentials and verifies at every start (effective role privileges, exactly the approved runs,
+no unredacted signature, manifest equals allowlist) or refuses to start. Redaction (`api/public_scrub.py`) runs server-side on the trace, assertion and judge endpoints.
+
+**Findings during implementation (each fixed and tested).** Starlette hands a static handler `api\...` on Windows, which silently disabled the `/api` guard (a missing API route served the app shell); a `provider_raw: null` was
+needlessly replaced by a marker; a role without SELECT surfaced as "database_unavailable" instead of its precise cause (role problems are now reported first); my first write-attack tests only exercised the read-only default,
+not the privilege layer (they now run real read-write sessions and demand `InsufficientPrivilege`); `GRANT` by a non-owner is a PostgreSQL warning and a no-op, so it has its own test.
+
+**Not done.** No platform is chosen and nothing is deployed. Per-IP rate limiting belongs to the platform edge. The image installs the full locked runtime dependency set (no provider key can exist in its environment; the server refuses one).

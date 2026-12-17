@@ -1,0 +1,26 @@
+# The ONLY evidence the public demo may hold (M6.2). Read by the trusted seeder and by the public
+# server at every start. Each entry is an evidence DIRECTORY plus its exact SHA-256 tree digest
+# (`uv run python -m agenttrace.gate.cli digest <dir>`): a run id alone approves nothing, because a
+# private original and its sanitized public copy share one. Changing this file is a reviewed change;
+# see docs/public-demo.md ("Refreshing the data safely").
+#
+# Both runs are SMOKE-LEVEL: one RAG case, one trial. They demonstrate the platform; they do not
+# establish reliability. All data is fictional ShopDesk data, and both are sanitized public copies
+# (opaque provider thinking-block signatures replaced by documented markers).
+schema_version = 1
+
+[[runs]]
+run_id = "run-20261214t120914z-38028e82"
+path = "evidence/baselines/shopdesk-rag/run-20261214t120914z-38028e82"
+tree_sha256 = "a33f79b5b99f944d54a1434740447e2e500fdeabb6739d986e0b6038a407ddc3"
+suite_id = "shopdesk-rag"
+verdict = "PASS"
+label = "Approved smoke-level baseline: 1 RAG case x 1 trial, PASS"
+
+[[runs]]
+run_id = "run-20261217t025934z-a510c6f8"
+path = "evidence/demo/shopdesk-rag/run-20261217t025934z-a510c6f8"
+tree_sha256 = "ea0b0425bc3310f441914cab365343c9096b445ace79e7f7cd47e79bfb09868c"
+suite_id = "shopdesk-rag"
+verdict = "INCONCLUSIVE"
+label = "M5.5 candidate, smoke-level: deterministic checks passed; the judge's response was invalid, so INCONCLUSIVE"

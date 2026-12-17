@@ -30,6 +30,11 @@ jobs:
       - name: Unit tests (live tests excluded by default)
         run: uv run pytest -v
 
+      # Known-vulnerability audit of the locked RUNTIME dependencies (what the public demo image
+      # installs). Needs network access to the advisory database; no credentials are involved.
+      - name: Dependency audit (locked runtime dependencies)
+        run: uv export --locked --no-dev --no-emit-project --no-hashes -o requirements-audit.txt && uvx pip-audit -r requirements-audit.txt --no-deps --disable-pip
+
   # Real PostgreSQL schema, migration and integration tests (M3.3). Offline otherwise: no secrets
   # and no provider calls. The service is reachable only from this job's runner (GitHub-hosted
   # runners accept no inbound connections) and is destroyed with the job.
@@ -78,6 +83,35 @@ jobs:
 
       - name: PostgreSQL tests (schema, migrations, integration)
         run: uv run pytest -m postgres -v
+
+  # The public demo image (M6.2): BUILD ONLY. Nothing is pushed anywhere and no cloud resource is
+  # created; it needs no database, no credentials and no provider. It catches Dockerfile and
+  # .dockerignore breakage, then checks what the built images contain and how the server behaves
+  # when configured unsafely.
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the public server image (the default target)
+        run: docker build --target runtime --tag demo-runtime:ci .
+
+      - name: Build the seed image
+        run: docker build --target seed --tag demo-seed:ci .
+
+      - name: The public image runs as a non-root user and holds no evidence, env files or source maps
+        run: |
+          test "$(docker image inspect demo-runtime:ci --format '{{.Config.User}}')" = "10001"
+          test "$(docker image inspect demo-seed:ci --format '{{.Config.User}}')" = "10001"
+          docker run --rm --entrypoint sh demo-runtime:ci -c 'test ! -e /app/evidence && test -f /app/frontend/dist/index.html && test -z "$(find /app -name ".env*" -o -name "*.map" -o -name runs)"'
+
+      - name: The public image refuses an unsafe configuration (exit code 2)
+        run: |
+          code=0
+          docker run --rm -e AGENTTRACE_PUBLIC=0 demo-runtime:ci || code=$?
+          test "$code" = "2"
 
   # The dashboard (M4.1): typecheck, lint, tests, the API-contract drift check and a production
   # build. It needs no database, no provider credentials and no repository secrets at all; the

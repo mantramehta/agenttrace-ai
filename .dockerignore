@@ -1,0 +1,23 @@
+# Deny by default: only what the images need may enter the build context. A new top-level file or
+# directory (a .env, runs/, a database dump, notes) is excluded until it is listed here on purpose.
+*
+
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!frontend/
+!deploy/demo/evidence.toml
+# Only the approved, sanitized demo evidence (used by the `seed` target, never by `runtime`).
+# evidence/candidates/ (pull-request candidates) is deliberately not listed.
+!evidence/baselines/
+!evidence/demo/
+
+# Re-exclude inside the allowed directories (the last matching rule wins).
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*
+**/*.map

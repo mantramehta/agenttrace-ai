@@ -57,7 +57,12 @@ def test_ci_checks_the_frontend_without_databases_or_secrets() -> None:
     on a supported Node LTS, and needs no database service, credentials or repository secret."""
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     jobs = re.findall(r"^  ([a-z]+):\n    runs-on:", text, flags=re.MULTILINE)
-    assert jobs == ["checks", "postgres", "frontend"]  # the other two jobs are unchanged
+    assert jobs == [
+        "checks",
+        "postgres",
+        "container",
+        "frontend",
+    ]  # frontend stays last; the rest are unchanged
     job = text.split("\n  frontend:\n", 1)[1]  # the frontend job is the last one in the file
     assert "runs-on: ubuntu-latest" in job
     assert "working-directory: frontend" in job
@@ -95,3 +100,19 @@ def test_the_frontend_package_declares_the_node_versions_ci_and_vite_need() -> N
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     assert package["engines"]["node"] == ">=22.12"  # Vite 8's floor on the 22 line
     assert package["scripts"]["test"] == "vitest run"  # the plain command: no loader workaround
+
+
+def test_the_container_job_only_builds_and_inspects_the_demo_image() -> None:
+    """M6.2: build only. No push, registry login, cloud, credentials or provider."""
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    job = text.split("\n  container:\n", 1)[1].split("\n  # The dashboard (M4.1):", 1)[0]
+    code = "\n".join(line for line in job.splitlines() if not line.lstrip().startswith("#"))
+    forbidden_words = (
+        "push", "login", "registry", "ghcr", "aws", "gcloud", "az ", "secrets", "ANTHROPIC",
+        "VOYAGE", "permissions", "environment:", "deploy",
+    )  # fmt: skip
+    for forbidden in forbidden_words:
+        assert forbidden not in code, forbidden
+    commands = re.findall(r"docker (build|run)\b[^\n]*", code)
+    assert commands.count("build") == 2 and "--target runtime" in code and "--target seed" in code
+    assert "--tag demo-runtime:ci" in code  # a local tag, never a registry name

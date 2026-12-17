@@ -41,8 +41,9 @@ const LAMP = {
 export function HealthIndicator({ rail = false }: { rail?: boolean }) {
   const { state, recheck } = useHealth();
   const { label, detail, tone } = present(state);
-  const schema =
-    state.kind === "connected" || state.kind === "schema_mismatch" ? (state.health.schema_revision ?? "none") : null;
+  const health = state.kind === "connected" || state.kind === "schema_mismatch" ? state.health : null;
+  const schema = health ? (health.schema_revision ?? "none") : null;
+  const mode = health?.public ? "read-only · public demo" : "read-only · local";
   return (
     <div className="flex flex-col gap-2">
       <div
@@ -60,7 +61,7 @@ export function HealthIndicator({ rail = false }: { rail?: boolean }) {
           <dt>Schema</dt>
           <dd className="mono truncate normal-case tracking-normal text-ink">{schema ?? "—"}</dd>
           <dt>Mode</dt>
-          <dd className="mono normal-case tracking-normal text-ink">read-only · local</dd>
+          <dd className="mono normal-case tracking-normal text-ink">{mode}</dd>
         </dl>
       ) : null}
       {state.kind !== "connected" && state.kind !== "checking" ? (

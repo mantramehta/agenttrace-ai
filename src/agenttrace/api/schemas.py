@@ -254,3 +254,4 @@ class Health(_Out):
     database: Literal["ok", "unavailable"]
     schema_revision: str | None
     expected_revision: str
+    public: bool = False  # true only for the public demo server (M6.2)

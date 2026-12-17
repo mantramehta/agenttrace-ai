@@ -143,7 +143,9 @@ Do **not** use `docker compose down -v`: `-v` deletes the data volume and everyt
 
 ## Security limitations
 
-The API is a **local development tool**. Before it is reachable by anyone else, all of the following are required, and none exists yet:
+The API is a **local development tool**. Before it is reachable by anyone else, all of the following are required, and none exists yet for this
+local API. (A **separate, public read-only demo of approved fictional data** has its own server, database role and controls: see
+[public-demo.md](public-demo.md). It never uses this API as it runs here.)
 
 1. **Authentication** (who is calling) and **authorization** (who may see which runs).
 2. **Evidence-access controls.** `GET /trials/{id}/trace` returns, in full, the agent's system prompt, the whole conversation, tool

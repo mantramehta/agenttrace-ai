@@ -41,12 +41,44 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5.5 | First evaluated GitHub gate run (authentic candidate, draft PR #2) | done: gate evaluated on GitHub, **INCONCLUSIVE (exit 2)**, as designed; PR #2 retained as a draft (not merged); the `checks` test bug it exposed was fixed on main (`79094c1`) | 2026-12-17 | [M5.5 log](#m55--first-evaluated-github-gate-run) |
 | M5 | CI agent-regression gate (M5.1 to M5.5) | **complete** as an offline gate plus an evaluated GitHub fail-closed demonstration. **No evaluated PASS has been demonstrated on GitHub yet.** | 2026-12-17 | [M5 close-out](#m5-close-out) |
 | M6.1 | Frontend polish and correctness: Light/Dark/System theme, judge wording correction, runs-table sideways-scroll fix | done (not committed) | 2026-12-17 | [M6.1 log](#m61--frontend-polish-and-correctness) |
-| M6 | Security, deployment and demo readiness | in progress (M6.1 done; authentication and deployment not started) | | |
+| M6.2 | Secure public read-only demo: approved data allowlist, seeder, SELECT-only role checks, server-side redaction, same-origin server, container | done (not committed); verified locally in containers; **not deployed** | 2026-12-17 | [M6.2 log](#m62--secure-public-demo) |
+| M6 | Security, deployment and demo readiness | in progress (M6.1 and M6.2 done; no host chosen, nothing deployed) | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M6.2 — Secure public demo
+
+**Scope:** `src/agenttrace/demo/` (allowlist, seeder, role provisioning, startup verification, public server), `api/public_scrub.py` and the opt-in `public` / `api_prefix` options of `create_app`, `deploy/demo/` (allowlist, local compose),
+`Dockerfile` and `.dockerignore`, the public-aware footer and rail label, a CI dependency audit, and [public-demo.md](public-demo.md). **Prepared for review, not committed:** `evidence/demo/shopdesk-rag/run-20261217t025934z-a510c6f8/` (the sanitized
+M5.5 candidate, a byte-identical copy of draft PR #2's files; digest `ea0b0425bc33…`), because the demo needs a copy on `main`. **Unchanged:** the evaluation engine, the regression gate and its policy, the schema (no migration), local development behaviour,
+historical evidence, draft PR #2. No provider call, no paid resource, no deployment.
+
+**Dataset.** Allowlist of two directory-and-digest entries: baseline `a33f79b5…ddc3` (PASS) and candidate `ea0b0425…868c` (INCONCLUSIVE; judge response invalid; 14 of 14 deterministic checks passed, 3 critical); outcomes, assertions, costs and judge records are exactly as recorded.
+
+**Evidence (2026-12-17, Windows; Docker for the container checks).**
+```
+python:   uv run pytest -q                                  1774 passed, 5 skipped, 190 deselected   (1656 before; +118)
+python:   uv run --env-file .env pytest -m postgres -q       190 passed                               (136 before; +54)
+python:   ruff check . | ruff format --check . | uv lock --check | pyright (demo, api, new tests)    clean | 205 formatted | unchanged | 0 errors
+python:   pip-audit (locked runtime dependencies)            No known vulnerabilities found
+frontend: npm run check                                      23 files, 376 tests passed (373 before) | contract up to date | build clean | npm audit 0
+```
+New tests: allowlist and seeder refusals (24), redaction over the real evidence payloads (8), server headers, SPA, limits and fail-closed configuration (43), container configuration (43), frontend public mode (3) and **54 against real PostgreSQL**
+(seeding, refusal of non-empty/other/wrong-digest/unsanitized, 13 write attacks with real read-write sessions, 16 over-privileged roles, tampered data, the unsanitized original, every endpoint of every trial, `main()` refusing the owner role).
+The roles those tests create are dropped afterwards (verified: no leftover roles or databases; the development database still holds its 5 runs).
+
+**Real containers (local).** Both images built (runtime and seed, 410 MB each, uid 10001). The runtime image holds no `evidence/`, `.env`, `runs/`, `.git`, tests or source maps. The seed image ran through compose against a private database (no published port),
+seeded the two runs and created and **verified the read-only role as that role**. The app (published on 127.0.0.1 only) answered: security headers on every response; private or unknown run ids 404; `/docs`, `/redoc` and `/openapi.json` show only the app shell;
+write methods rejected; traversal harmless; a sweep of every endpoint of every trial found no provider id, signature, address or raw block. From **inside the app container, with its own credentials and the read-only default switched off**, 12 of 13 write attempts
+failed with `InsufficientPrivilege` and the 13th (`GRANT … TO PUBLIC`) was a no-op (no PUBLIC grants, only SELECT held). Five unsafe configurations were refused with exit 2 (provider key, the owner role, wrong password, concurrency 50, public flag off).
+Real browser (headless Chrome, 24 of 24 checks): both runs browsable (runs, details, trial, trace inspector with reveals, comparison), a refresh on a deep link works, no request left the origin, no CSP violation (the strict `style-src 'self'` sufficed, so no inline-style exception),
+no console error beyond the deliberate private-run probes (two expected 404s), and the footer and rail read as a public demo.
+
+**Remaining risks and limits.** Verification is at startup. Per-IP rate limiting needs the platform edge. `ci.yml` has pre-existing zizmor findings (unpinned actions and similar) that were not introduced or changed here. The image contains the full locked dependency set. Saved JSON does not authenticate a provider execution;
+two one-trial smoke runs do not establish reliability (the app says so).
 
 ## M6.1 — Frontend polish and correctness
 

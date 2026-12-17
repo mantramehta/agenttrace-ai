@@ -1,0 +1,70 @@
+# LOCAL verification of the public demo (M6.2): a private demo database, a one-off seed, and the
+# public server on 127.0.0.1 only. It is not a deployment: there is no TLS here and nothing is
+# published beyond this machine. Usage: docs/public-demo.md.
+#
+#   docker compose -f deploy/demo/docker-compose.yml up -d demo-db
+#   docker compose -f deploy/demo/docker-compose.yml run --rm seed
+#   docker compose -f deploy/demo/docker-compose.yml up -d app
+#
+# Secrets come from the environment (set them in your shell; there are no defaults on purpose).
+name: agenttrace-demo
+
+services:
+  demo-db:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: agenttrace_demo
+      POSTGRES_USER: agenttrace_demo_owner
+      POSTGRES_PASSWORD: ${DEMO_OWNER_PASSWORD:?set DEMO_OWNER_PASSWORD}
+    volumes:
+      - demo-pgdata:/var/lib/postgresql  # named, so `down -v` always resets it
+    networks: [private]
+    # NO `ports:` section: the database is reachable only from the other services below.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenttrace_demo_owner -d agenttrace_demo"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  seed:
+    build:
+      context: ../..
+      target: seed
+    profiles: ["seed"]
+    depends_on:
+      demo-db:
+        condition: service_healthy
+    environment:
+      AGENTTRACE_DB_HOST: demo-db
+      AGENTTRACE_DB_NAME: agenttrace_demo
+      AGENTTRACE_DB_USER: agenttrace_demo_owner
+      AGENTTRACE_DB_PASSWORD: ${DEMO_OWNER_PASSWORD:?set DEMO_OWNER_PASSWORD}
+      AGENTTRACE_DEMO_RO_USER: agenttrace_demo_ro
+      AGENTTRACE_DEMO_RO_PASSWORD: ${DEMO_RO_PASSWORD:?set DEMO_RO_PASSWORD}
+    networks: [private]
+
+  app:
+    build:
+      context: ../..
+      target: runtime
+    depends_on:
+      demo-db:
+        condition: service_healthy
+    environment:
+      # Only the SELECT-only role. No owner password, no provider keys.
+      AGENTTRACE_DB_HOST: demo-db
+      AGENTTRACE_DB_NAME: agenttrace_demo
+      AGENTTRACE_DB_USER: agenttrace_demo_ro
+      AGENTTRACE_DB_PASSWORD: ${DEMO_RO_PASSWORD:?set DEMO_RO_PASSWORD}
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [private]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  private: {}
+
+volumes:
+  demo-pgdata: {}

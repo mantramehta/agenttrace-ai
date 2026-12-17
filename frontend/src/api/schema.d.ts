@@ -307,6 +307,11 @@ export interface components {
             database: "ok" | "unavailable";
             /** Expected Revision */
             expected_revision: string;
+            /**
+             * Public
+             * @default false
+             */
+            public: boolean;
             /** Schema Revision */
             schema_revision: string | null;
             /**

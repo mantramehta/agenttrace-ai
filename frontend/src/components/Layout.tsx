@@ -65,6 +65,28 @@ function ConnectionBanner() {
   );
 }
 
+/** The footer: a different, accurate statement for the public demo than for the local developer app. */
+function Disclaimer() {
+  const { state } = useHealth();
+  const health = state.kind === "connected" || state.kind === "schema_mismatch" ? state.health : null;
+  return (
+    <p className="label px-4 py-3 normal-case tracking-normal sm:px-6 lg:px-10">
+      {health?.public ? (
+        <>
+          <strong className="mr-2 text-ink">Public read-only demo of fictional ShopDesk data.</strong>
+          Two smoke-level runs (one case, one trial each): they show how the platform works, not that an agent is reliable. Provider
+          identifiers and opaque provider payloads are removed on the server.
+        </>
+      ) : (
+        <>
+          <strong className="mr-2 text-ink">Local development only.</strong>
+          The API has no authentication, and trace evidence is sensitive: do not expose or share this app or the API.
+        </>
+      )}
+    </p>
+  );
+}
+
 export function Layout() {
   const { pathname } = useLocation();
   return (
@@ -131,10 +153,7 @@ export function Layout() {
         </main>
         <footer className="border-t border-line bg-surface">
           <div className="caution" aria-hidden="true" />
-          <p className="label px-4 py-3 normal-case tracking-normal sm:px-6 lg:px-10">
-            <strong className="mr-2 text-ink">Local development only.</strong>
-            The API has no authentication, and trace evidence is sensitive: do not expose or share this app or the API.
-          </p>
+          <Disclaimer />
         </footer>
       </div>
     </div>

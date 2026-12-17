@@ -17,6 +17,13 @@
 /src/agenttrace/runner/ @mantramehta
 /src/agenttrace/persistence/ @mantramehta
 
+# The public demo: what may be published, the server, the database role checks and the container
+/src/agenttrace/demo/ @mantramehta
+/src/agenttrace/api/ @mantramehta
+/deploy/ @mantramehta
+/Dockerfile @mantramehta
+/.dockerignore @mantramehta
+
 # ShopDesk evaluation configuration: suites, assertions, versions and prompts
 /src/shopdesk/evaluation/ @mantramehta
 /src/shopdesk/versions/ @mantramehta

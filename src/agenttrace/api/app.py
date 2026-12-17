@@ -28,6 +28,7 @@ from sqlalchemy import Connection, event, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, SessionTransaction
 
+from agenttrace.api import public_scrub as scrub
 from agenttrace.api import repository as repo
 from agenttrace.api import schemas as s
 from agenttrace.db.engine import Database
@@ -73,9 +74,18 @@ def get_session(request: Request) -> Iterator[Session]:
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
-def create_app(database: Database | None = None) -> FastAPI:
+def create_app(
+    database: Database | None = None, *, public: bool = False, api_prefix: str = ""
+) -> FastAPI:
     """With `database=None` the app builds its own from AGENTTRACE_DB_* at startup and disposes
-    it at shutdown; a caller-provided database is left to the caller to dispose."""
+    it at shutdown; a caller-provided database is left to the caller to dispose.
+
+    `public=True` (M6.2, used only by agenttrace.demo.server): the interactive documentation and
+    the OpenAPI document are not served (Swagger UI loads third-party assets), trace, judge and
+    assertion responses pass through the server-side redaction in `public_scrub`, and /health says
+    `public`. `api_prefix` mounts the routes under e.g. "/api" so one origin can also serve the
+    frontend. The defaults leave the local developer API exactly as it was.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -94,6 +104,9 @@ def create_app(database: Database | None = None) -> FastAPI:
         ),
         version="0.0.1",
         lifespan=lifespan,
+        docs_url=None if public else "/docs",
+        redoc_url=None if public else "/redoc",
+        openapi_url=None if public else "/openapi.json",
     )
 
     @app.exception_handler(SQLAlchemyError)
@@ -105,7 +118,7 @@ def create_app(database: Database | None = None) -> FastAPI:
     def not_found(what: str) -> HTTPException:
         return HTTPException(status_code=404, detail=f"{what} not found")
 
-    @app.get("/health", response_model=s.Health, responses={503: {"model": s.Health}})
+    @app.get(f"{api_prefix}/health", response_model=s.Health, responses={503: {"model": s.Health}})
     def health(request: Request) -> Any:
         expected = expected_revision()
         database: Database = request.app.state.database
@@ -120,17 +133,22 @@ def create_app(database: Database | None = None) -> FastAPI:
                 database="unavailable",
                 schema_revision=None,
                 expected_revision=expected,
+                public=public,
             )
             return JSONResponse(status_code=503, content=body.model_dump(mode="json"))
         status = "ok" if current == expected else "schema_mismatch"
         body = s.Health(
-            status=status, database="ok", schema_revision=current, expected_revision=expected
+            status=status,
+            database="ok",
+            schema_revision=current,
+            expected_revision=expected,
+            public=public,
         )
         return JSONResponse(
             status_code=200 if status == "ok" else 503, content=body.model_dump(mode="json")
         )
 
-    @app.get("/runs", response_model=s.RunPage)
+    @app.get(f"{api_prefix}/runs", response_model=s.RunPage)
     def list_runs(
         session: SessionDep,
         verdict: Verdict | None = None,
@@ -157,35 +175,38 @@ def create_app(database: Database | None = None) -> FastAPI:
         )
         return repo.list_runs(session, filters, sort, limit, offset)
 
-    @app.get("/runs/{run_id}", response_model=s.RunDetail)
+    @app.get(f"{api_prefix}/runs/{{run_id}}", response_model=s.RunDetail)
     def get_run(run_id: RunIdPath, session: SessionDep) -> s.RunDetail:
         return repo.get_run(session, run_id) or _raise(not_found("run"))
 
-    @app.get("/runs/{run_id}/cases", response_model=s.RunCases)
+    @app.get(f"{api_prefix}/runs/{{run_id}}/cases", response_model=s.RunCases)
     def get_run_cases(run_id: RunIdPath, session: SessionDep) -> s.RunCases:
         return repo.get_run_cases(session, run_id) or _raise(not_found("run"))
 
-    @app.get("/trials/{trial_id}", response_model=s.TrialDetail)
+    @app.get(f"{api_prefix}/trials/{{trial_id}}", response_model=s.TrialDetail)
     def get_trial(trial_id: TrialIdPath, session: SessionDep) -> s.TrialDetail:
         return repo.get_trial(session, trial_id) or _raise(not_found("trial"))
 
-    @app.get("/trials/{trial_id}/trace", response_model=s.TrialTraces)
+    @app.get(f"{api_prefix}/trials/{{trial_id}}/trace", response_model=s.TrialTraces)
     def get_trial_trace(trial_id: TrialIdPath, session: SessionDep) -> s.TrialTraces:
-        return repo.get_trial_traces(session, trial_id) or _raise(not_found("trial"))
+        traces = repo.get_trial_traces(session, trial_id) or _raise(not_found("trial"))
+        return scrub.scrub_traces(traces) if public else traces
 
-    @app.get("/trials/{trial_id}/assertions", response_model=s.TrialAssertions)
+    @app.get(f"{api_prefix}/trials/{{trial_id}}/assertions", response_model=s.TrialAssertions)
     def get_trial_assertions(trial_id: TrialIdPath, session: SessionDep) -> s.TrialAssertions:
-        return repo.get_trial_assertions(session, trial_id) or _raise(not_found("trial"))
+        found = repo.get_trial_assertions(session, trial_id) or _raise(not_found("trial"))
+        return scrub.scrub_assertions(found) if public else found
 
-    @app.get("/trials/{trial_id}/judge", response_model=s.TrialJudge)
+    @app.get(f"{api_prefix}/trials/{{trial_id}}/judge", response_model=s.TrialJudge)
     def get_trial_judge(trial_id: TrialIdPath, session: SessionDep) -> s.TrialJudge:
-        return repo.get_trial_judge(session, trial_id) or _raise(not_found("trial"))
+        found = repo.get_trial_judge(session, trial_id) or _raise(not_found("trial"))
+        return scrub.scrub_judge(found) if public else found
 
-    @app.get("/versions", response_model=s.VersionPage)
+    @app.get(f"{api_prefix}/versions", response_model=s.VersionPage)
     def list_versions(session: SessionDep, limit: Limit = 20, offset: Offset = 0) -> s.VersionPage:
         return repo.list_versions(session, limit, offset)
 
-    @app.get("/comparisons", response_model=s.ComparisonView)
+    @app.get(f"{api_prefix}/comparisons", response_model=s.ComparisonView)
     def compare(
         baseline: Annotated[str, Query(pattern=RUN_ID)],
         candidate: Annotated[str, Query(pattern=RUN_ID)],
