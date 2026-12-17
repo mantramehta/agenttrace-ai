@@ -18,7 +18,7 @@ How to approve a baseline, supply candidate evidence, read the results and recov
 | Workflow installed on `main` | yes (M5.3) |
 | Workflow verified on GitHub | yes: draft PR #1 ran it and reported `NOT_EVALUATED`, state `inactive`, exit 0 |
 | Approved baseline configured | **yes, smoke-level**: suite `shopdesk-rag`, run `run-20261214t120914z-38028e82` (1 RAG case x 1 trial, PASS), a sanitized public copy (provider thinking signatures removed), digest `a33f79b5...ddc3` |
-| Regression gate actually evaluated on GitHub | **not yet**: needs a candidate run committed in a PR (M5.5). Until then every PR is `not_required` / NOT_EVALUATED |
+| Regression gate actually evaluated on GitHub | **yes, once**: draft PR #2 (not to be merged) supplied a real candidate and the gate reported `INCONCLUSIVE`, exit 2, `gate_evaluated = true`, reason `CANDIDATE_TRIALS_ERRORED` ([run](https://github.com/mantramehta/agenttrace-ai/actions/runs/49964918795)). Every other PR is `not_required` / NOT_EVALUATED |
 | Required check / branch protection | **not configured** |
 | Code-owner review enforced | **no**: `.github/CODEOWNERS` only *requests* reviews until branch protection requires them |
 

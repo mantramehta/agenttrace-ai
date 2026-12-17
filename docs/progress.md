@@ -38,12 +38,30 @@ Rule: a task is **done** only when its evidence (commands run + real output) is 
 | M5.2 | Offline gate core and CLI (`agenttrace.gate`) | done, committed (`80991d7`), CI green | 2026-12-16 | [M5.2 log](#m52--offline-regression-gate-core-and-cli) |
 | M5.3 | PR regression gate workflow (`agent-gate.yml`, `agenttrace.gate.pr`) | done, committed (`4b9d843`), CI green; installed but **inactive** until a baseline is approved | 2026-12-17 | [M5.3 log](#m53--pr-regression-gate-workflow) |
 | M5.4 | First GitHub run, baseline feasibility, operator guide, external example, smoke baseline approval | done; docs `d50dbc5`; smoke baseline (sanitized copy of `38028e82`, 1x1) approved in the baseline commit; **no evaluated GitHub run yet** | 2026-12-17 | [M5.4 log](#m54--github-smoke-test-baseline-feasibility-and-operator-guide) |
+| M5.5 | First evaluated GitHub gate run (authentic candidate, draft PR #2) | done: gate evaluated on GitHub, **INCONCLUSIVE (exit 2)**, as designed; PR #2 left open as a draft, not merged; one test needs a follow-up decision (see log) | 2026-12-17 | [M5.5 log](#m55--first-evaluated-github-gate-run) |
 | M6 | Security, deployment and demo readiness | not started | | |
 
 **Roadmap decision (2026-12-16).** The official order is now M4 dashboard, M5 CI agent-regression gate, M6 security, deployment and demo readiness. Before this,
 the plan was M4 live regression workflow, M5 dashboard, M6 read-only deployment and docs. The dashboard comes first so persisted evidence can be inspected
 before a gate acts on it, and security and deployment come last. This table and the active roadmap in the README and the architecture document use the new
 order. The detailed logs below were written earlier and keep their original wording and labels (for example, the M3.6 log's "live CI regression workflow (M4)" is the work now planned as M5); none of that evidence was rewritten.
+
+## M5.5 — First evaluated GitHub gate run
+
+**Authorization used:** exactly one paid RAG trial (cap $0.10). The user ran it in their own session (the keys exist only there). No other provider call was made.
+
+**The run** `run-20261217t025934z-a510c6f8` (shopdesk-rag, `policy-window-then-refund`, 1x1, ShopDesk v3, evaluated at `0bea95a`, 5 provider requests, all first attempts: 3 agent, 1 judge, 1 Voyage). Cost $0.0013186 known (Anthropic, exact), upper bound $0.00132036 including Voyage. The agent completed (`end_turn`, 3 turns, 3 tool calls) and correctly denied the refund (R2); **14 of 14 deterministic assertions passed, including all 3 critical**. The groundedness assertion is `ERROR`: the judge's call succeeded (HTTP 200) but its response failed validation, `claim 4 does not occur in the answer`. Of 4 claims, claim 4 was taken from the `partial-refunds` policy passage it was given, not quoted from the answer, and the validator accepts only exact answer quotes. The trial is therefore `errored` (evaluator_error, no proven failure) and the verdict `INCONCLUSIVE`, exit 2: the classification rules held. No source change is needed; relaxing the validator or changing the judge prompt would be a policy or identity change.
+
+**Sanitized copy.** The 9 opaque thinking-block signatures in the trial record were replaced with markers naming each original's SHA-256, by the same procedure as the baseline (re-serialization of the unmodified record reproduces its bytes; five files byte-identical; all outcomes, ids and costs identical; full validation passes). Not byte-identical to the private original in `runs/live` (never modified: hashes equal their post-run snapshot). Digest `ea0b0425bc3310f441914cab365343c9096b445ace79e7f7cd47e79bfb09868c`. The 1,196 strings contained no credentials, personal data or local paths.
+
+**GitHub (actual).**
+- Candidate commit `dce44c70fa69f4c45448ae8d6a0c85d253271098`: adds only `evidence/candidates/run-20261217t025934z-a510c6f8/`; branch `candidate/rag-smoke` starts at the baseline commit `0bea95a2dc3f9be3123ed048d5e7746ab9277995`. Draft PR: https://github.com/mantramehta/agenttrace-ai/pull/2 (open, not merged).
+- Gate run: https://github.com/mantramehta/agenttrace-ai/actions/runs/49964918795, job `agent-regression-gate` failed in 16 s because the gate step exited 2. `status.json`: `state evaluated`, `result INCONCLUSIVE`, `gate_evaluated true`, `exit_code 2`, base `0bea95a`, head `dce44c7`, `baseline_configured true`, `candidate_supplied true`. Gate report: decision INCONCLUSIVE, policy conservative-v1 (review, strict), blocking reason `CANDIDATE_TRIALS_ERRORED` (case counts: errored 0 to 1, critical 0, deterministic failures 0), warnings `COST_INCOMPLETE` for both sides (embedding upper bounds), all five provenance checks passed. Annotations: `failure: INCONCLUSIVE (evaluated against the approved baseline) (exit 2)`. The offline CLI and the PR-gate simulation had predicted exactly this.
+- CI on the PR head: `frontend` and `postgres` passed; **`checks` failed**, on both the push and pull_request runs (49964911457, 49964918739).
+
+**Unexpected finding: the `checks` failure.** Cause: one test, `test_the_approved_baseline_is_intact_approvable_and_labelled_smoke_only`, asserts `evidence/candidates` does not exist (written for the approval commit: "no candidate is committed by approval"). Any PR that supplies a candidate, which is exactly how the gate is used, trips it. It is not an infrastructure failure and not a gate bug: 1654 other tests, ruff and the format check pass on that branch. The assertion is on `main`; PR #2 was left unchanged (evidence and branch must not move after the evaluated commit, and rebasing or merging main would fail lineage rule L3). **Open decision:** drop that one assertion in a separate commit on `main` (recommended), after which a future candidate PR keeps `checks` green. PR #2's own `checks` will stay red.
+
+**Not proven.** Saved JSON does not authenticate a provider execution. One trial cannot establish reliability.
 
 ## M5.4 — GitHub smoke test, baseline feasibility and operator guide
 

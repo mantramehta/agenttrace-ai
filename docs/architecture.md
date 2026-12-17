@@ -1145,7 +1145,7 @@ external-repository example are in [ci-gate.md](ci-gate.md) and [examples/agent-
 on GitHub (draft PR #1): `NOT_EVALUATED`, state `inactive`. A **smoke-level** baseline is now approved: suite `shopdesk-rag`, 1 case x 1 trial, a
 sanitized public copy of run `38028e82` with the opaque provider thinking-block signatures replaced by documented markers (no validator, evaluator,
 judge or gate rule reads them), digest `a33f79b5…ddc3`. Until a PR supplies a candidate, every PR is `not_required` / NOT_EVALUATED; no evaluated gate
-run has happened on GitHub yet (M5.5).
+run had happened when this was written; M5.5 then evaluated one: draft PR #2 (an authentic, sanitized candidate whose judge response was invalid) was reported `INCONCLUSIVE`, exit 2, `gate_evaluated = true`.
 
 **Local verification.** Unit tests build real git histories (base, PR branch, merges, rebases, base drift) with synthetic run directories. A Linux container
 simulation executed the workflow's own `run:` steps against ten synthetic PRs (inactive, base predating the gate, correct candidate, regression, evidence for
